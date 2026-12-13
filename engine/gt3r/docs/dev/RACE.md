@@ -179,10 +179,11 @@ SDL's trigger rumble does nothing there.
   write (ZMSK), culling, alpha test reference and AFAIL (foliage). See
   docs/formats/course.md.
 - Car: `cars/day/<model>` (eve / night models on dusk and night courses, see "Car lamps")
-  with all LODs; body LOD by camera distance
-  (< 30 m, < 80 m, beyond; `race::car_lod`), or LOD 0 at any distance with
-  `[video] full_car_detail = on` (Settings → Display → Always show full car
-  detail; the default except on phones and tablets). LOD 0's wheels are the menus' with
+  with all LODs; body LOD by size on screen as GT3 picks it (`race::car_size`, `race::car_lod`,
+  `RaceScreen::set_car_lod`; docs/specs/presentation.md §U) with `[video] car_detail = original` (Settings → Display → Car
+  detail in races), LOD 0 also for the cars `high` has room for (the default on phones and tablets;
+  `RaceScreen::plan_detail`, [RENDERING](RENDERING.md#automatic-car-detail)), or LOD 0 for every car with `full` (the
+  default elsewhere). LOD 0's wheels are the menus' with
   `[video] showroom_wheels = on` (Settings → Display → Showroom wheels in races; the
   default except on phones and tablets): the `menu/cars/<model>` rim and tyre, a fitted
   wheel's `menu/wheel/<label>` (docs/formats/car_model.md "Tyres"), its images' painted light evened out round the
@@ -478,7 +479,8 @@ SDL's trigger rumble does nothing there.
   near clipping exists for puffs): a puff is drawn only while its centre's view depth d is inside
   (near, far) and it is under two screen widths across (P0 x size < 2 d, P0 the projection's x
   scale), so a camera inside or right next to a puff does not see it (test
-  `race_tyre_smoke_cull`). No fog, depth test on, no depth write, normal alpha blend. Route 5
+  `race_tyre_smoke_cull`). No fog (a game built on this engine can have the course's fog thin the puffs:
+  `SmokeView::fog_a` / `fog_b`), depth test on, no depth write, normal alpha blend. Route 5
   (Env0 +0x914 / +0x91C x / y divisors 2 / 2 on route5 and r_route5 only; each 1 when <= 0 or
   > 64): GT3 draws the puffs over black into a half-resolution buffer (the frame's depth copied
   in), without the ground-line split, and adds that buffer to the frame (Cd + Cs, nearest), so
@@ -556,8 +558,8 @@ SDL's trigger rumble does nothing there.
   sets it back, advances it by its time past the shutter's opening and uploads it (`photo_animate`;
   they only run forward, so their window is the shutter's length later than the cars', alike to
   the eye), then puts the moment's back.
-  Photo mode draws every car at full detail whatever [video] full_car_detail says
-  (`photo_car_models`: each model's `set_full_detail`, nothing built again); the wheels stay as
+  Photo mode draws every car at full detail whatever [video] car_detail says, as the video export does
+  (`RaceScreen::plan_detail`, `CarLook::nearest`: nothing built again); the wheels stay as
   [video] showroom_wheels has them. Leaving it puts back the detail as set and the replays' depth
   of field. The camera menu's rows: the follow setting (`race::PhotoFollow`, Roadside at
   first) and the shutter (1/1000 s to 1/8 s, 1/60 s at first). Roadside pans
@@ -1540,15 +1542,17 @@ too: `race_hash` takes GT3's eight places of the order, or every car of a bigger
   (half a row where the table's rows are closer; at least 6 m), closing up where the road is narrow and facing along the line. The road is the grid's own surface (not a kerb the line
   cuts across), to the first wall, and half way to the pit lane line where that leaves the main one; no wall may stand
   between a place and the line, there or up to 30 m on. v0.8.0's grid (nearest line point, no walls; on many courses it
-  put cars elsewhere on the lap) stays as `MadeGrid::V080` for the replays recorded on it (record version 7; a record with
-  today's grid is version 8). In GT3's floats, so every machine of an online race places them alike. A
+  put cars elsewhere on the lap) stays as `MadeGrid::V080` for the replays recorded on it (record version 7;
+  today's grid came with version 8). In GT3's floats, so every machine of an online race places them alike. A
   course without racing lines keeps its grid's size (`course_field_size`). GT3's races never set it: a place past
   their table still reads what follows it, as the program does.
 - **Field.** `GameRequest::big_field` (Quick race's custom race) or a mod event's code (`X…`) lets the field take
-  31 opponents; GT Mode's and the arcade's races stay at five.
-- **Free practice (QUALIFY)** runs the same field. Past what the lap holds at GT3's 200 m a car (300 m + 200 m a car
-  behind the line), the cars start it closer together. The quick menus' six-row lists show the player's own row, with its
-  place, in the sixth when they are further down.
+  31 opponents, and so does Expert mode's Opponents rule (`game::career_opponents`) in the races it rules; GT Mode's
+  and the arcade's other races stay at five.
+- **Free practice (QUALIFY)** runs the same field, on a made grid where the race's is (`RaceScreen::field_made_grid_`):
+  its times set the race's grid only when every car of the race ran it. Past what the lap holds at GT3's 200 m a car
+  (300 m + 200 m a car behind the line), the cars start it closer together. The quick menus' six-row lists show the
+  player's own row, with its place, in the sixth when they are further down.
 - **Pit boxes.** A stop line has boxes for six cars, counted back from its end by the car's index. The cars past them
   share the boxes behind the player's, in turn (GT3's count gives them points before the boxes, and no stop).
 - **HUD place.** GT3's rank strings stop at "12th"; past it the place is made of the same rank-font glyphs
@@ -2535,7 +2539,9 @@ filling the options each frame:
   at the right edge right after the start, the elevated highway beyond the right-hand wall):
   the scenery and its billboards fade a node in over 0.6 s when it joins the view's list and out
   when it leaves (`race::SceneryFade`, one per view in `RaceScreen::scenery_fades_`; drawn
-  dithered, `DrawItem::fade`), so a settled view shows exactly the list. The first frame and a
+  dithered, `DrawItem::fade`; a leaving node on the dither's other end, `DrawItem::fade_leaving`, so
+  a list that swaps a far model of a building for a near one cross-fades them with every pixel of it
+  drawn), so a settled view shows exactly the list. The first frame and a
   camera cut (the eye moving 20 m in a frame) switch at once; the reflection map and the wet
   road switch at once too. Measured on Route 11's first 50 s (every frame against every node
   drawn): frame-to-frame jumps over 0.1 of a level in the mean difference, 5 with instant

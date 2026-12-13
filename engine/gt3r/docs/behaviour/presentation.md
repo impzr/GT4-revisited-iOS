@@ -2860,11 +2860,24 @@ k = 0, so no glare is drawn.
   courses, §I3), the headlamp pool (node 5), node 6, then the body and wheels,
   which cover them.
 - **Level of detail.** The body, wheels and moving parts are drawn at one of the
-  model's levels of detail. GT3 picks the level from the projected size of a 3 m
-  sphere around the car; ours approximates it by the distance from the camera:
-  full detail under 30 m, the second level under 80 m, the third beyond.
-  `[video] full_car_detail = on` (the default except on phones and tablets) draws
-  every car in full detail at any distance.
+  model's levels of detail, picked by the size on screen of a 3 m sphere around
+  the car against a limit the course sets (docs/specs/presentation.md §U). At the
+  chase camera's lens a car has full detail up to 7.6 m and the second level up
+  to 22.9 m on most courses, and the third beyond. The view's own car (the
+  player's, a split-screen half's player's, a replay's followed car) keeps each
+  level twice as far, 15.1 m and 45.8 m. Special Stage Route 5 (wet) and the
+  skid pads of the license tests have half these distances. A longer lens
+  carries them farther in proportion, so a distant car a trackside camera zooms
+  in on is drawn as finely as a near one of that size; a split-screen half, whose
+  picture is smaller, brings them nearer. The rear-view mirror and the wet road's
+  reflections always have the third level, the license menu's box and the car
+  pictures full detail. Ours: a headset's view goes by the distance at the chase
+  camera's lens.
+  Ours: `[video] car_detail` (Settings → Display → Car detail in races): `original`
+  is that rule; `high` (the default on phones and tablets) draws more cars in full
+  detail than that while the game keeps 60 frames a second; `full` (the default
+  elsewhere) draws every car in full detail in every view. Photo mode and exported
+  videos draw every car in full detail on any device.
 - **Wheels.** GT3's races draw the race wheels (`wheel/`): flat rims with the
   spokes painted on and cut out, and simpler tyres; only the menus load the
   modelled rims and finer tyres (`menu/cars`, `menu/wheel`). Ours draws the
@@ -2880,8 +2893,8 @@ k = 0, so no glare is drawn.
   it (a standing rim looks a little flatter than in the menus).
 - Ours: `DrawItem::in_order` draws an item whole at its place (its opaque
   meshes, then its blended ones in model order) before later items' opaque
-  meshes: the course scenery, the wet-road frame passes and each car shadow.
-  Billboards and tire smoke stay in the depth-sorted blended pass.
+  meshes: the course scenery, its billboards, the wet-road frame passes and each
+  car shadow. Tire smoke stays in the depth-sorted blended pass.
   `DrawItem::nodes` limits an item to the meshes of a visibility list's nodes,
   in the list's order (the scenery, its billboards, the reflection map's
   scenery, the wet road's models). Where GT3 switches a view's list at once,
@@ -3106,8 +3119,11 @@ Route 5's wet class has opacity 0.09 with gravity 0.51.
 The course's sprites (slot 30, `BLBd`: trees, spectators; `race::Billboards`)
 are each a quad of the sprite type's width x height, standing on its position.
 The quads turn about the vertical to face the camera, and are re-faced only when
-the camera's right axis changes. They are alpha-tested and unlit, with vertex
-color x 2 (0x80 = 1.0).
+the camera's right axis changes. They are unlit, with vertex color x 2
+(0x80 = 1.0), and drawn as GT3 draws them: blended (Cs - Cd) As + Cd, where the
+texel x vertex alpha is exactly 1 written with depth, elsewhere blended without
+depth writes (soft leaf and crowd edges), right after the view's scenery and
+before the cars.
 
 ### §L3 Pylons
 

@@ -682,6 +682,14 @@ private:
         if (!msaa.enabled) af.desc = msaa.desc;
         else if (!af.enabled) af.desc = "This GPU has no anisotropic filtering.";
 
+        Row& tc = toggle("Texture compression",
+                         "Large textures of mod cars and texture packs (512 x 512 and up, without transparency) take a "
+                         "quarter of the video memory, for a slight loss of quality. Takes effect on models loaded from now on.",
+                         app.texture_compression(), [a](bool on) { a->set_texture_compression(on); });
+        tc.enabled = msaa.enabled && app.gpu()->texture_compression_supported();
+        if (!msaa.enabled) tc.desc = msaa.desc;
+        else if (!tc.enabled) tc.desc = "This GPU has no texture compression the game can use.";
+
         // Auto sits among the fixed sizes at the scale it picks, so Left is always lower.
         int win_w = 0, win_h = 0;
         SDL_GetWindowSizeInPixels(app.window(), &win_w, &win_h);
@@ -733,15 +741,26 @@ private:
         dyn.enabled = scale.enabled;
         if (!dyn.enabled) dyn.desc = msaa.desc;
 
-        Row& detail = toggle("Always show full car detail",
-                             "Every car with its sharpest model and textures, however far away. Off: distant cars "
-                             "switch to GT3's simpler models.",
-                             app.full_car_detail(), [a](bool v) {
-                                 a->config().set("video", "full_car_detail", v ? "on" : "off");
+        Row& detail = choice("Car detail in races",
+                             "Original: distant cars switch to GT3's simpler models. High: more cars keep their sharpest "
+                             "model and textures while your device holds 60 fps. Full: every car, however far away.",
+                             {"Original", "High", "Full"}, int(app.car_detail()), [a](int i) {
+                                 a->config().set("video", "car_detail", render::car_detail_word(render::CarDetail(i)));
                                  a->save_config();
                              });
         detail.enabled = scale.enabled;
         if (!detail.enabled) detail.desc = msaa.desc;
+
+        Row& glod = toggle("Generate LODs for mod cars",
+                           "Generates simplified mid- and far-distance models on load for high-poly mod cars that do not "
+                           "include their own LODs. Used when Car detail in races is Original or High. Takes effect at the "
+                           "next race.",
+                           app.generate_mod_lods(), [a](bool v) {
+                               a->config().set("video", "generate_mod_lods", v ? "on" : "off");
+                               a->save_config();
+                           });
+        glod.enabled = scale.enabled;
+        if (!glod.enabled) glod.desc = msaa.desc;
 
         Row& rims = toggle("Showroom wheels in races",
                            "Cars up close get the detailed rims and tires of the car menus. Off: GT3's race "
@@ -1094,6 +1113,32 @@ private:
                    a->config().set("audio", "surround_cue", v ? "on" : "off");
                    a->save_config();
                });
+        {
+            const int idx = int(au.voices().interpolation());
+            choice("Sample interpolation",
+                   "How the game's sound samples are smoothed. PS2 (Gaussian) is the console's own soft sound; "
+                   "Cubic is clearer at the same cost. Sinc is the cleanest, with no harshness on high revs, "
+                   "and uses more CPU: pick Cubic on slower phones.",
+                   {"PS2 (Gaussian)", "Cubic", "Sinc"}, idx, [a](int i) {
+                       static const char* names[] = {"gaussian", "cubic", "sinc"};
+                       a->audio().voices().set_interpolation(VoiceMixer::Interpolation(i));
+                       a->config().set("audio", "interpolation", names[i]);
+                       a->save_config();
+                   });
+            static const int limits[] = {VoiceMixer::kVoices, 64, 96, 128, VoiceMixer::kMaxVoices};
+            const int lim = au.voices().voice_limit();
+            int li = 0;
+            for (int k = 0; k < 5; ++k)
+                if (limits[k] <= lim) li = k;
+            choice("Sound voices",
+                   "How many sounds can play at once. 46 is the PS2's limit: in a full field, quieter sounds are cut "
+                   "to make room. More keep them; only sounds actually playing cost CPU, so the limit itself is free.",
+                   {"46 (PS2)", "64", "96", "128", "256"}, li, [a](int i) {
+                       a->audio().voices().set_voice_limit(limits[i]);
+                       a->config().set("audio", "voices", std::to_string(limits[i]));
+                       a->save_config();
+                   });
+        }
         if (!au.ok()) info("Audio device", "Not available", "No audio output device was found.");
         // Ours ([music] next_race; race/race_audio.h RaceMusic::set_first_song).
         const bool same = race::same_song_next_race(app.config().get("music", "next_race").value_or(""));
@@ -1526,6 +1571,23 @@ private:
             r.desc = "GT3 original: the race reads the menu buttons, so this is " + target_name(t) +
                      "'s. Editing it makes custom race controls from GT3 original plus the change.";
         }
+        // Ours: a clutch pedal (sim::exact::pedal_clutch) and an H-pattern shifter's gates (race/h_shifter.h), whatever the
+        // race layout; none by default.
+        heading(who + "clutch and H-pattern shifter").columns = true;
+        {
+            Row& r = binding(app, p, true, clutch_target());
+            r.desc = "A clutch pedal (or a trigger or button), for MT: once bound, you work the clutch. Pressed home it "
+                     "opens; let it out to pull away. The engine never stalls. Unbound, the game works the clutch for you.";
+            if (gt3) r.desc += " Editing it makes custom race controls from GT3 original plus the change.";
+            if (!r.value.empty() || !r.keys.empty()) clutch_take_up(app, p); // (bound: where on its travel it takes up)
+        }
+        for (int g = 1; g <= kGearSlotCount; ++g) {
+            Row& r = binding(app, p, true, gear_slot(g % kGearSlotCount)); // 1 .. 7, then R
+            r.desc = "An H-pattern shifter's gate (or any button standing in for one), for MT: the car shifts "
+                     "into this gear, one gear at a time as GT3 shifts. Neutral keeps the gear; a tapped "
+                     "button's gear is still reached. Gear R: the throttle drives in reverse while held.";
+            if (gt3) r.desc += " Editing it makes custom race controls from GT3 original plus the change.";
+        }
         // Ours: the race song controls (chords), whatever the race layout.
         heading(who + "song controls").columns = true;
         for (PadAction act : {PadAction::NextSong, PadAction::PreviousSong}) action_binding(app, p, act);
@@ -1557,6 +1619,26 @@ private:
         for (size_t i = 0; i < kPadAxisCount; ++i) binding(app, p, false, axis(PadAxis(i)));
     }
 
+    // Where a bound clutch takes up on its travel: two linked ends (setting one past the other pushes it along).
+    void clutch_take_up(App& app, int p) {
+        App* a = &app;
+        const float g = app.input().clutch_grip(p), e = app.input().clutch_engaged(p);
+        slider("Clutch starts to grip at",
+               "Races. How far the clutch pedal or trigger is pulled in where the clutch starts to grip as you let it "
+               "out. Pulled in further than this, the clutch is fully disconnected. 100%: only all the way in.",
+               g, InputManager::kClutchGapMin, 1, 0.01f, percent(g) + " pulled in", [a, p](float v) {
+                   a->input().set_clutch_grip(p, v);
+                   a->save_config();
+               });
+        slider("Clutch fully engaged at",
+               "Races. How far it is pulled in where the clutch is fully connected: let out past this, the trigger "
+               "no longer changes anything. Between the two the clutch slips. 0%: only when fully released.",
+               e, 0, 1 - InputManager::kClutchGapMin, 0.01f, percent(e) + " pulled in", [a, p](float v) {
+                   a->input().set_clutch_engaged(p, v);
+                   a->save_config();
+               });
+    }
+
     static std::string target_name(const PadTarget& t) {
         static const char* const kAxes[] = {"Left stick X", "Left stick Y", "Right stick X", "Right stick Y"};
         if (t.kind == PadTarget::Kind::Axis)
@@ -1573,7 +1655,10 @@ private:
         for (const Binding& b : prof.bindings) {
             const bool same_half = t.kind == PadTarget::Kind::Axis && (exact || t.half != InputSource::Half::Full);
             const bool match = b.target.kind == t.kind &&
-                               (t.kind == PadTarget::Kind::Button ? b.target.button == t.button : b.target.axis == t.axis) &&
+                               (t.kind == PadTarget::Kind::Button ? b.target.button == t.button
+                                : t.kind == PadTarget::Kind::Gear   ? b.target.gear == t.gear
+                                : t.kind == PadTarget::Kind::Clutch ? true
+                                                                    : b.target.axis == t.axis) &&
                                (!same_half || b.target.half == t.half);
             if (!match) continue;
             if (!out.empty()) out += ", ";
@@ -2401,9 +2486,9 @@ private:
         heading("Expert mode");
         expert_row_ = int(rows_.size());
         toggle("Expert mode",
-               "Your own rules for GT Mode and arcade Single Race: race length, tire wear, opponents and catch-up. Each "
-               "game keeps its own, set below for the game you are playing, and shows them before its races. Off: every "
-               "game plays as the original.",
+               "Your own rules for GT Mode and arcade Single Race: race length, tire wear, opponents, catch-up and grid "
+               "shuffle. Each game keeps its own, set below for the game you are playing, and shows them before its "
+               "races. Off: every game plays as the original.",
                game::expert_mode(), [a](bool v) {
                    game::set_expert_mode(v);
                    if (v) a->config().set("game", "expert_mode", "on");
@@ -2443,6 +2528,11 @@ private:
                "Cars far ahead slow down and cars far behind speed up. Off: no catch-up in GT Mode and arcade races.",
                {"Default", "Off"}, x.catch_up ? 0 : 1,
                [set](int i) { set([i](game::ExpertRules& r) { r.catch_up = i == 0; }); });
+        choice("Grid shuffle",
+               "The starting grid is drawn at random, and you start near the back. A free practice's classification "
+               "still decides the grid. Default: each race's own grid.",
+               {"Default", "On"}, x.shuffle_grid ? 1 : 0,
+               [set](int i) { set([i](game::ExpertRules& r) { r.shuffle_grid = i == 1; }); });
     }
 
     void build_general(App& app) {
@@ -2772,6 +2862,11 @@ private:
                 ui.bar(mx, my, mw, 6, held ? 1.0f : 0.0f, held ? colors::kGood : colors::kDim);
             } else if (r.target.kind == PadTarget::Kind::Button) {
                 ui.bar(mx, my, mw, 6, pad.press(r.target.button) / 255.0f, pad.down(r.target.button) ? colors::kGood : colors::kDim);
+            } else if (r.target.kind == PadTarget::Kind::Gear) {
+                const bool held = pad.gear_down(r.target.gear);
+                ui.bar(mx, my, mw, 6, held ? 1.0f : 0.0f, held ? colors::kGood : colors::kDim);
+            } else if (r.target.kind == PadTarget::Kind::Clutch) {
+                ui.bar(mx, my, mw, 6, pad.clutch / 255.0f, pad.clutch > 0 ? colors::kGood : colors::kDim);
             } else {
                 const float v = std::clamp(pad.axis_f(r.target.axis), -1.0f, 1.0f), c = mx + mw / 2, w = mw / 2 * v;
                 ui.fill(mx, my, mw, 6, colors::kPanel);

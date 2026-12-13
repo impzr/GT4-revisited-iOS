@@ -164,7 +164,7 @@ front and rear axles' brake disc and caliper (about 80 triangles each). They
 are modelled for a left wheel, in the rim's unit frame (x about 0.31..0.54
 inboard of the rim face, radius about 0.64), and drawn with the wheels (see
 "Brake parts" below). Each has 3 or 4 LODs. Op 0x07 picks the LOD from the projected size of a sphere (always radius
-3.0 on disc); car models use 3 levels. Wheels have 1 node with 4 LODs. Every car has 4 texture sets, one per
+3.0 at the model's origin on disc; docs/specs/presentation.md §U); car models use 3 levels. Wheels have 1 node with 4 LODs. Every car has 4 texture sets, one per
 body LOD plus one for the shadow.
 
 ### Node programs
@@ -232,7 +232,9 @@ the replay cameras' 100-150 m telephoto distances (docs/dev/RENDERING.md, coordi
 conventions). Most decals are drawn with depth writes off (op 0x25) and colour only
 (FBMSK 0xFF000000), before the reflection passes: the body's depth and alpha stay
 under them, so the reflection over the body's vertices covers the decal as it covers
-the paint around it (682 draws on 265 of the 286 models in `cars/day/`). The glass,
+the paint around it (682 draws on 265 of the 286 models in `cars/day/`). The program
+draws in model order, so an opaque part drawn after a decal covers it wherever the
+part lies in front of the body's depth (`DrawItem::model_order`). The glass,
 drawn the same way, leaves its depth: in its own draw (`ty2056`), or in a depth-only
 pass (FBMSK 0xFFFFFFFF) over its vertices after its reflection (`nm0006`).
 

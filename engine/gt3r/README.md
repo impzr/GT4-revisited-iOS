@@ -152,6 +152,12 @@ certificate, so the first launch needs one extra step:
   Wheels, pads and VR controllers all drive, and the window shows what the headset
   shows. Bind **Recenter view** to a wheel button in **Settings → Controls**, or
   press F9. Details: [VR](docs/dev/VR.md).
+- **Steam Frame and other arm64 Linux** (headsets, and arm64 computers such as a
+  Raspberry Pi or an ARM laptop): download `gt3r-linux-arm64-vr.AppImage`, make it
+  executable (Properties → Permissions, or `chmod +x`) and open it. In a headset it
+  plays in VR; with no headset it opens in its window like the other packages. If it
+  doesn't start, run it with `--appimage-extract-and-run`. Choose the disc on the
+  game's own folder page, which also lists memory cards and USB drives.
 - **iPhone and iPad** (iOS 16 or later): there is no package, because an iOS
   app has to be signed for the device it runs on. Build it on a Mac and install
   it with Xcode and your own Apple ID; a free account is enough
@@ -164,7 +170,8 @@ Direct links to the newest release, always the same:
 [gt3r-linux-x86_64.tar.gz](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-linux-x86_64.tar.gz),
 [gt3r-android.apk](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-android.apk),
 [gt3r-quest.apk](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-quest.apk),
-[gt3r-windows-x64-vr.zip](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-windows-x64-vr.zip).
+[gt3r-windows-x64-vr.zip](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-windows-x64-vr.zip),
+[gt3r-linux-arm64-vr.AppImage](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-linux-arm64-vr.AppImage).
 The game's **Download update** uses them.
 
 **Nightly builds**: the [nightly](../../releases/tag/nightly) prerelease holds
@@ -298,9 +305,11 @@ are only there:
 | `[video] show_fps` | `on` / `off` | the frame rate in a corner of the screen (default off) |
 | `[video] msaa` | `1` `2` `4` `8` | 3D anti-aliasing (clamped to the GPU); default 4, 2 on phones, tablets and the Quest (Android, iOS) |
 | `[video] anisotropy` | `1` `2` `4` `8` `16` | anisotropic texture filtering (`1` = off); default 4 |
+| `[video] texture_compression` | `on` / `off` | large textures (512 x 512 and up, without transparency: high-resolution mod cars, texture packs) take a quarter of the video memory, for a slight loss of quality; default `off`. Each GPU is tested before it is used, and stays uncompressed if it draws them wrong |
 | `[video] render_scale` | `auto`, `0.5`..`4.0` | 3D resolution vs. the screen; above `1.0` the 3D views render larger and are scaled down (supersampling), up to 16384 pixels a side |
 | `[video] dynamic_resolution` | `on` / `off` | lower the 3D resolution (to 50% at most) when the GPU can't keep up and raise it while it keeps up, up to `render_scale`; with `auto`, up to the screen's full resolution (at most 1440 lines), starting where the last race ended (kept in `dynamic_start`). Default on for phones and tablets |
-| `[video] full_car_detail` | `on` / `off` | every car in full detail at any distance; `off`: distant cars switch to GT3's simpler models. Default on, off for phones and tablets |
+| `[video] car_detail` | `original` / `high` / `full` | the cars' models in races: `original` GT3's, distant cars switching to simpler models; `high` more cars keep their full detail while your device holds 60 fps; `full` every car in full detail at any distance. Default `full`, `high` for phones and tablets (an earlier `full_car_detail = on` reads as `full`, `off` as `original`) |
+| `[video] generate_mod_lods` | `on` / `off` | with `car_detail` at `original` or `high`: simpler far models made as a race loads for mod cars of more than 20,000 triangles that bring none of their own; default `off` |
 | `[video] showroom_wheels` | `on` / `off` | close cars in races get the car menus' detailed rims and tires; `off`: GT3's race wheels. Default on, off for phones and tablets |
 | `[video] sharp_menu_models` | `on` / `off` | cars and prizes in the menus at the screen's resolution; `off`: at the game's own 640x448, like the menu art. Default on; phones and tablets keep license cards and trophies at 640x448 |
 | `[video] heat_haze` | `on` / `off` | GT3's heat shimmer over some trackside camera shots in replays, on some courses. Default off |
@@ -490,6 +499,13 @@ It's off until you turn on **Show what you're playing** under Settings → Gener
   opens Online battle from the main menus and joins through your friend's relay
   server. If you're already in another session, it asks you first. If the game
   isn't running, Discord starts it (once it has run with the status on).
+- **Join links**: opening `gt3r://join/ABCD-2345` (from a browser, a chat or a
+  web page) does the same as Discord's Join: GT3 Revisited opens Online battle
+  and joins that session, starting the game if it isn't running. Add
+  `?server=relay.example.org:7650` to join through another relay server; the
+  game shows that server's name and asks you before it joins. The
+  game registers the link for you each time it starts on Windows, Linux and
+  macOS, with or without the status on.
 - `[discord] app_id` shows the status as another Discord application.
 
 ### Mods

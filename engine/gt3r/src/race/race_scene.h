@@ -144,6 +144,7 @@ struct WheelView {
     render::Vec3 eye;
     bool blur = false; // the main view: the spin blurs (not the 2P halves)
     WheelEnv env;      // the course's blur time and falloff, the rotors' glow gain
+    float height = 1;  // the picture's share of the screen's height (a 2P half: less), for the cars' LODs (car_size)
 };
 
 // Where a car's wheel centres were on screen the last frame the main view drew it (normalised
@@ -174,6 +175,11 @@ struct CarLook {
     // camera's car (GT3 blurs its tyres and rims; the other cars' rims show their spinning image).
     const WheelView* wheels = nullptr;
     WheelTrack* wheel_track = nullptr;
+    // The body's LOD: the size on screen LOD 0 takes (car_lod; the course's SunParams::car_lod_size, half of it for the
+    // view's own car), or one GT3 sets whatever the size (-1: none).
+    float lod_size = 220;
+    int lod = -1;
+    bool nearest = false; // ours: LOD 0 (the full-detail body, wheels and textures) at any size on screen
     bool focus = false;
     // Showroom rims ([video] showroom_wheels): blurred by turned copies and their filter mask (ours). Off: the modelled rim
     // drawn once, unturned (the ghost car: its screen-door share (DrawItem::fade) and the copies' MSAA samples don't mix).
@@ -184,6 +190,7 @@ struct CarLook {
 struct CarBuild {
     gtm1::SharedBuilds* shared = nullptr; // what the field's cars share (none: this car's own)
     bool driver_seat = true;              // find the body's driver seat (driver_seat(): the player's car's is asked for)
+    bool generate_mod_lods = false;       // CarModelOptions::generate_mod_lods
 };
 
 class CarVisual {
@@ -199,8 +206,7 @@ public:
               ByteSpan showroom_wheel = {}, std::function<std::optional<Bytes>()> stand_in_rim = {},
               std::function<std::optional<Bytes>()> other_tyre = {}, const CarBuild& build = {});
 
-    // Car draw items for the (interpolated) state. LOD is picked from the
-    // camera distance (car_lod).
+    // Car draw items for the (interpolated) state. The LOD is level()'s, or 0 with look.nearest.
     void add_items(std::vector<render::DrawItem>& items, const sim::VehicleState& s, const sim::VehicleSetup& setup,
                    const render::Vec3& eye, const CarLook& look = {}) const;
     // One race step of the car on `slot` (CarLook::slot; its drawing 0): the CLUT animations of its callback textures,
@@ -212,14 +218,17 @@ public:
     // the new field draws it on.
     void reset_looks() { morph_.clear(); }
     // The wet-road reflection's mirrored car (docs/dev/RACE.md "Wet-road reflection"): body and wheels only, reflected about
-    // the road plane under the car (the four wheel contacts). False when the plane is unusable.
+    // the road plane under the car (the four wheel contacts). At look.lod (GT3's: 2) or, with look.nearest, LOD 0. False when the plane is unusable.
     bool add_mirror_items(std::vector<render::DrawItem>& items, const sim::VehicleState& s,
-                          const sim::VehicleSetup& setup, const render::Vec3& eye, const CarLook& look = {}) const;
+                          const sim::VehicleSetup& setup, const render::Vec3& eye, const CarLook& look) const;
     // Reflection about the road plane under the car (I - 2 n n^T, through the contacts' centre).
     static bool road_mirror(const sim::VehicleState& s, render::Mat4& out);
     int lod_count() const { return lods_; }
-    // [video] full_car_detail = on: LOD 0 (the full-detail body, wheels and textures) at any distance.
-    void set_full_detail(bool on) { full_detail_ = on; }
+    // GT3's LOD for the car: look.lod, or by its size in look.wheels' view (car_lod; none, a headset's: by the distance from
+    // `eye` at the chase camera's lens), without look.nearest; and about how many triangles a LOD has, a showroom rim
+    // `copies` times (automatic car detail: render/detail_plan.h).
+    int level(const sim::VehicleState& s, const render::Vec3& eye, const CarLook& look) const;
+    size_t triangles(int lod, int copies) const;
     // The GTCI lamp lists (headlamps, tail and brake lamps) in the model frame, and the
     // model frame -> world for a state (the body as drawn).
     const CarLampSet& lamps() const { return lamps_; }
@@ -318,7 +327,6 @@ private:
     CarShadowParams shadow_params_;
     render::GpuContext* ctx_ = nullptr;
     bool shadow_set_ = false;
-    bool full_detail_ = false;
     int lods_ = 1;
 };
 
@@ -329,9 +337,13 @@ bool car_camera_points(ByteSpan car_file, render::Vec3& p0, render::Vec3& p1);
 // Car frame -> world matrix for a vehicle state.
 render::Mat4 car_matrix(const sim::VehicleState& s);
 
-// The car LOD at `dist` metres from the camera for a model with `lods` levels: 0 under 30 m, 1 under
-// 80 m, else 2, at most lods - 1; 0 at any distance with `full_detail` ([video] full_car_detail = on).
-int car_lod(float dist, int lods, bool full_detail = false);
+// GT3's size of a car on screen (docs/specs/presentation.md §U): the radius of a 3 m sphere round it in pixels of the 640 x
+// 448 picture, `depth` metres along the view from a camera that magnifies it `zoom` times (lens_zoom).
+float car_size(float depth, float zoom);
+// GT3's car LOD for that size: 0 above `limit` (CarLook::lod_size), 1 above 0.33 of it, else 2; at most lods - 1.
+int car_lod(float size, float limit, int lods);
+// How many times larger a projection shows a car than the chase and onboard cameras' lens does.
+float lens_zoom(const render::Mat4& proj);
 
 // The car callback's values for a state (gtm1::RunParams::callback; RacePS2Base's frame, 0x1A9B00 on Tokyo-Geneva
 // Europe): ids 1-4 the flaps, 0.5 + 0.5 x (physics §8.8); id 5 the steering, 0.5 + 0.5 steer / lock (0.5 straight

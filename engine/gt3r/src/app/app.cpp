@@ -1,4 +1,5 @@
 #include "app/app.h"
+#include "net/join_link.h"
 #include "base/hitch.h"
 #include "app/button_prompts.h"
 #include "app/online_lobby.h"
@@ -20,6 +21,7 @@
 #include "game/gt_save.h"
 #include "game/save_folder.h"
 #include "platform/document_tree.h"
+#include "platform/file_window.h"
 #include "platform/aspect.h"
 #include "platform/ios_files.h"
 #include "platform/launcher.h"
@@ -37,6 +39,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
@@ -89,10 +92,6 @@ std::string absolute_disc_path(const std::string& path) {
     return std::string(out.begin(), out.end());
 }
 
-void SDLCALL on_dialog(void* user, const char* const* files, int) {
-    auto* app = static_cast<App*>(user);
-    if (files && files[0]) app->set_dialog_result(files[0]);
-}
 
 } // namespace
 
@@ -242,6 +241,7 @@ bool App::init(int argc, char** argv) {
     gpu_opts.msaa = platform::default_msaa(platform::is_mobile());
     if (auto v = config_.get("video", "msaa")) gpu_opts.msaa = std::atoi(v->c_str());
     if (auto v = config_.get("video", "anisotropy")) gpu_opts.anisotropy = std::atoi(v->c_str());
+    gpu_opts.texture_compression = texture_compression();
     if (auto v = config_.get("video", "vsync")) gpu_opts.vsync = *v != "0";
     if (windowless_) gpu_opts.vsync = false; // nothing presented: --pace paces the frames
     if (auto v = config_.get("video", "gpu_debug")) gpu_opts.debug = *v == "1";
@@ -325,6 +325,11 @@ bool App::init(int argc, char** argv) {
     if (auto vol = config_.get("audio", "music_volume")) audio_->set_music_volume(std::strtof(vol->c_str(), nullptr));
     if (auto vol = config_.get("audio", "sfx_volume")) audio_->set_sfx_volume(std::strtof(vol->c_str(), nullptr));
     if (auto v = config_.get("audio", "surround_cue")) audio_->voices().set_surround_cue(*v == "on");
+    if (auto v = config_.get("audio", "interpolation"))
+        audio_->voices().set_interpolation(*v == "sinc"    ? VoiceMixer::Interpolation::Sinc
+                                           : *v == "cubic" ? VoiceMixer::Interpolation::Cubic
+                                                           : VoiceMixer::Interpolation::Gaussian);
+    if (auto v = config_.get("audio", "voices")) audio_->voices().set_voice_limit(std::atoi(v->c_str()));
     dialog_mutex_ = SDL_CreateMutex();
 
     std::string disc_path, browse, screen;
@@ -343,6 +348,14 @@ bool App::init(int argc, char** argv) {
     }
     if (!disc_path.empty()) last_error_ = open_disc(disc_path);
     else open_saved_disc(config_.get("game", "disc").value_or(""));
+    // The game's own file browser, where the system's file window cannot be used (platform/file_window.h): first in a headset,
+    // which shows only the game's pages.
+    platform::set_game_file_browser([this](platform::FileWindowRequest request, platform::FileWindowAnswer answer) {
+        push(make_file_browser_screen(std::move(request), std::move(answer)));
+    });
+#if GT3R_XR
+    platform::set_game_file_browser_first(xr_ != nullptr);
+#endif
     push(disc_ ? make_hub_screen() : make_setup_screen());
     // --host / --join <code>: Online battle over the title menu, the session opened there (app/online_lobby.h).
     const bool launch_online = disc_ && online.kind != LaunchSession::Kind::None && browse.empty() && screen.empty();
@@ -728,9 +741,16 @@ void App::set_aspect(platform::Aspect a) {
     save_config();
 }
 
-bool App::full_car_detail() const {
-    return to_lower(config_.get("video", "full_car_detail").value_or(platform::is_mobile() ? "off" : "on")) == "on";
+render::CarDetail App::car_detail() const { return render::car_detail_setting(config_, platform::is_mobile()); }
+
+bool App::texture_compression() const { return render::texture_compression_setting(config_); }
+
+void App::set_texture_compression(bool on) {
+    config_.set("video", "texture_compression", on ? "on" : "off");
+    if (gpu_) gpu_->set_texture_compression(on);
+    save_config();
 }
+bool App::generate_mod_lods() const { return render::generate_mod_lods_setting(config_); }
 
 std::string App::depth_of_field() const {
     return to_lower(config_.get("video", "depth_of_field").value_or(platform::is_mobile() ? "off" : "high"));
@@ -802,6 +822,8 @@ double App::dyn_cycle_s() {
 void App::reset_dynamic_scale() {
     dyn_on_ = false;
     if (!gpu_) return;
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_));
+    detail_.reset(mode ? mode->refresh_rate : 0);
 #if GT3R_XR
     if (xr_) return; // the eyes are sized by [vr] resolution
 #endif
@@ -824,7 +846,6 @@ void App::reset_dynamic_scale() {
                 start = std::clamp(f, render::DynamicScale::kMin, ceiling);
                 LOG_INFO("Dynamic resolution: starting at %d%% (the last race's)", int(std::lround(start * 100)));
             }
-    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_));
     dyn_.reset(ceiling, mode ? mode->refresh_rate : 0, start);
     if (dyn_on_) gpu_->set_render_scale(dyn_.scale()), gpu_->set_render_ceiling(ceiling); // targets sized once
 }
@@ -845,7 +866,7 @@ void App::close_disc() {
 }
 
 void App::show_open_dialog() {
-    if (windowless_) { // (no window of the system's either)
+    if (windowless_ && !platform::game_file_browser_first()) { // (no window of the system's either)
         LOG_INFO("Windowless run: no file dialog");
         return;
     }
@@ -854,7 +875,14 @@ void App::show_open_dialog() {
             if (!path.empty()) set_dialog_result(std::move(path));
         }))
         return;
-    SDL_ShowOpenFileDialog(on_dialog, this, window_, kDiscFilters, SDL_arraysize(kDiscFilters), nullptr, false);
+    platform::FileWindowRequest request;
+    request.kind = platform::FileWindowRequest::Kind::OpenFile;
+    request.extensions = platform::filter_extensions(kDiscFilters, int(SDL_arraysize(kDiscFilters)));
+    request.title = "Choose a disc image";
+    if (const std::vector<std::string> recent = recent_discs(); !recent.empty()) request.browse_start = recent.front();
+    platform::show_file_window(window_, request, kDiscFilters, int(SDL_arraysize(kDiscFilters)), [this](std::string path, std::string) {
+        if (!path.empty()) set_dialog_result(std::move(path));
+    });
 }
 
 void App::set_dialog_result(std::string path) {
@@ -1083,8 +1111,11 @@ SDL_AppResult App::iterate() {
                                      window_);
         return SDL_APP_FAILURE;
     }
-    if (dyn_on_ && !hold_scale_) {
-        float s = dyn_.frame(frame_s * 1000.0, present_ms);
+    // Automatic car detail first: a slow frame takes the added detail away before the resolution, and the detail grows
+    // before the resolution does. One of them at a time judges the frames.
+    detail_.frame(frame_s * 1000.0);
+    if (const double ms = detail_.for_resolution(frame_s * 1000.0); dyn_on_ && !hold_scale_ && ms >= 0) {
+        float s = dyn_.frame(ms, present_ms);
         if (const double c = dyn_cycle_s(); c > 0) { // testing: down to 50% and back up every c seconds
             const double t = std::fmod(double(SDL_GetTicksNS()) / 1e9 / c, 1.0);
             const float top = dyn_.max_scale(), k = render::DynamicScale::kStep;
@@ -1092,6 +1123,7 @@ SDL_AppResult App::iterate() {
         }
         if (s != gpu_->render_scale()) {
             LOG_INFO("Dynamic resolution: %d%%", int(std::lround(s * 100)));
+            if (s > gpu_->render_scale()) detail_.resolution_went_up();
             gpu_->set_render_scale(s);
         }
     }
@@ -1199,7 +1231,9 @@ SDL_AppResult App::event(const SDL_Event& e) {
     if (audio_ && (e.type == SDL_EVENT_AUDIO_DEVICE_ADDED || e.type == SDL_EVENT_AUDIO_DEVICE_REMOVED ||
                    e.type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED))
         audio_->device_event(e);
-    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && (screens_.empty() || !screens_.back()->takes_dropped_file(e.drop.data)))
+    // macOS hands a join link (gt3r://join/<CODE>; net/join_link.h) to the game as a dropped file.
+    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && net::is_join_link(e.drop.data)) net::join_links().add(e.drop.data);
+    else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && (screens_.empty() || !screens_.back()->takes_dropped_file(e.drop.data)))
         set_dialog_result(e.drop.data);
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F12 && !e.key.repeat) screenshot_requested_ = true;
     if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_F11 && !e.key.repeat) set_fullscreen(!fullscreen());

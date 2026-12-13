@@ -88,7 +88,7 @@ struct FragmentUniforms {
                      // y = 1: the vertex colour is linear in screen space (DrawItem::guard_band);
                      // z = 1: the bound texture filtered as the GS does (DrawItem::gs_bilinear);
                      // w = 1: a car reflection drawn only below full reflectivity (kDestAlphaTest)
-    float wheel_blur[4];  // DrawItem::wheel_blur: x mode, y the rim's mip level; z DrawItem::fade (0 = none); w spin copies' cells
+    float wheel_blur[4];  // DrawItem::wheel_blur: x mode, y the rim's mip level; z DrawItem::fade (0 = none, < 0 fade_leaving's); w spin copies' cells
     float wheel_steps[4]; // DrawItem::wheel_steps
     float uv_region[4];   // scene::Primitive::uv_region (the model's textures; zero: none)
     float picture[4];     // DrawOptions::picture_scale: the colour c leaves as c + c x - y (0, 0: as it is)
@@ -340,10 +340,13 @@ int spin_copy_at(int x, int y, int sample, int cells) {
     return kCells[(y & 3) * 4 + (x & 3)] * cells / 16 + cells * sample;
 }
 
-int spin_copy_count(float spread_px, float radius_px, int samples) {
-    int n = std::max(samples, 1);
-    const float most = std::min(64.0f, radius_px / 1.5f); // (copies 1.5 pixels apart over a radian)
-    while (2 * n <= most && n < 16 * samples && spread_px > 1.5f * float(n)) n *= 2;
+int spin_copy_count(float spread_px, float radius_px, int samples, float gap) {
+    samples = std::max(samples, 1);
+    gap = std::max(gap, 1.5f); // (the pattern has 16 cells)
+    int n = samples;
+    const float most = std::min(96.0f, radius_px) / gap; // (copies a gap apart over a radian)
+    const float cells = 24.0f / gap;
+    while (float(2 * n) <= most && float(2 * n) <= cells * float(samples) && spread_px > gap * float(n)) n *= 2;
     return n;
 }
 
@@ -674,10 +677,11 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
     dt.clear_depth = kFarDepth;
     dt.load_op = SDL_GPU_LOADOP_CLEAR;
     dt.store_op = (after_pass && after_depth) || spin_mask ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
-    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+    dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     dt.cycle = cycle && !opt.repeated;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+    if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     SDL_SetGPUViewport(pass, &used_viewport);
     SDL_SetGPUScissor(pass, &used_rect);
     frame_alpha_written_ = false;
@@ -755,6 +759,7 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         hd.store_op = spin_mask ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;
         hd.cycle = false;
         pass = SDL_BeginGPURenderPass(cmd, &ht, 1, flat ? nullptr : &hd);
+        if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
         if (glow) { // added over the picture, stretched to it (at the nearest depth: over everything)
             SDL_SetGPUViewport(pass, &used_viewport);
             SDL_SetGPUScissor(pass, &used_rect);
@@ -807,6 +812,7 @@ void View3D::draw(SDL_Renderer* renderer, const SDL_FRect& rect, const Mat4& vie
         pd.store_op = SDL_GPU_STOREOP_DONT_CARE;
         SDL_GPUTexture* table = opt.post_grade.on && opt.post_grade.own_table ? grade_table_texture(cmd, opt.post_grade) : nullptr;
         pass = SDL_BeginGPURenderPass(cmd, &pt, 1, single ? nullptr : &pd);
+        if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
         encode_post(cmd, pass, staged, pw, ph, 1.0f, opt.post_grade.on ? &opt.post_grade : nullptr, table, single);
         if (vignette) encode_screen(cmd, pass, *opt.vignette, screen.vignette, false);
         if (opt.dissolve > 0 && snap_valid_)
@@ -1474,9 +1480,10 @@ bool View3D::encode_spin_mask(SDL_GPUCommandBuffer* cmd, const Mat4& view, const
     dt.texture = depth_;
     dt.load_op = SDL_GPU_LOADOP_LOAD;
     dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
-    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+    dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+    if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     if (!pass) return false;
     const SDL_GPUViewport vp{0, 0, float(pw), float(ph), 0, 1};
     const SDL_Rect sc{0, 0, pw, ph};
@@ -1602,9 +1609,10 @@ void View3D::encode_dof(SDL_GPUCommandBuffer* cmd, const DrawOptions& o, const M
     dt.texture = depth_;
     dt.load_op = SDL_GPU_LOADOP_LOAD;
     dt.store_op = SDL_GPU_STOREOP_STORE;
-    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+    dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+    if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     const SDL_GPUViewport vp{0, 0, float(pw), float(ph), 0, 1};
     const SDL_Rect sc{0, 0, pw, ph};
     SDL_SetGPUViewport(pass, &vp);
@@ -1685,10 +1693,11 @@ bool View3D::draw_to(SDL_GPUTexture* target, int w, int h, const Mat4& view, con
     dt.clear_depth = kFarDepth;
     dt.load_op = SDL_GPU_LOADOP_CLEAR;
     dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
-    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+    dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     dt.cycle = true;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+    if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     frame_alpha_written_ = false;
     encode(cmd, pass, view, proj, eye, items, opt, Items::Early);
     const DrawStats early = stats_;
@@ -1751,6 +1760,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         Mat4 world;
         float dist;
         int copies = 0, cells = 0; // a DrawItem::spin_turn item's turned copies (instances)
+        bool prepass = false;      // its opaque passes go into the depth pre-pass (DrawItem::depth_prepass)
     };
     std::vector<Visible> vis;
     stats_ = {};
@@ -1766,6 +1776,20 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             continue;
         }
         const int lod = item_lod(item, opt);
+        // DrawItem::depth_prepass: where nothing of the mesh lies beyond GT3's far plane (model.frag
+        // drops those fragments; the pre-pass's no_color.frag would write their depth).
+        auto prepass_ok = [&](const DrawItem& it, const Placed& m) {
+            if (!it.depth_prepass || !it.model_order || it.alpha < 1.0f || it.fade < 1.0f || it.wheel_blur ||
+                it.half_samples || it.spin_turn != 0 || it.background || it.helper || (guard_on_ && it.guard_band) ||
+                which == Items::SpinMask)
+                return false;
+            const float far = item_far(it, opt);
+            if (far <= 0) return true;
+            if (clip_scale(it) != 1.0f) return false;
+            const Vec3 c = m.center;
+            const float w = view_proj.at(3, 0) * c.x + view_proj.at(3, 1) * c.y + view_proj.at(3, 2) * c.z + view_proj.at(3, 3);
+            return w + m.radius < far;
+        };
         for_each_mesh(item, [&](size_t mi) {
             const GpuModel::MeshInfo& mesh = model->meshes()[mi];
             if (lod >= 0 && mesh.lod != lod) return;
@@ -1777,6 +1801,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             ++stats_.meshes_drawn;
             if (item.spin_turn == 0 || !ctx_.spin_copies()) {
                 vis.push_back({&item, &mesh, m.world, m.dist});
+                vis.back().prepass = prepass_ok(item, m);
                 return;
             }
             // A spinning modelled rim: copies turned about the item's x axis, as many as its size on
@@ -1791,7 +1816,11 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             const bool in_front = cw - r > 1e-3f;
             const float radius_px = in_front ? r * sx / cw * spin_px_ : 0.0f;
             const float spread_px = radius_px * std::fabs(item.spin_turn);
-            const int n = spin_px_ > 0 ? spin_copy_count(spread_px, radius_px, samples) : samples;
+            const float gap = item.spin_copy_gap > 0 ? item.spin_copy_gap : opt.spin_copy_gap;
+            const int most = item.spin_copy_most > 0 ? std::max(item.spin_copy_most, samples) : 64;
+            const int n = spin_px_ > 0 ? std::max(std::min(spin_copy_count(spread_px, radius_px, samples, gap), most),
+                                                  item.spin_copy_least)
+                                       : samples;
             const int cells = std::max(n / samples, 1);
             vis.push_back({&item, &mesh, m.world, m.dist, n, cells});
             if (spin_px_ > 0 && in_front) { // (the SpinMask pass has no copies: only mask shapes)
@@ -1827,10 +1856,16 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         pending.count = 0;
     };
     SDL_GPUGraphicsPipeline* bound = nullptr;
+    u8 stencil_ref = 1; // (as set at the pass's start)
+    bool covered = false; // a pass set the stencil's cover bit (PipelineKey::cover)
     auto bind = [&](const PipelineKey& key) {
         SDL_GPUGraphicsPipeline* p = ctx_.pipeline(key);
         if (p && p != bound) flush(), SDL_BindGPUGraphicsPipeline(pass, p);
         if (p) bound = p;
+        const u8 ref = key.stencil == 4 ? 2 : key.stencil == 5 ? 0 : !key.cover ? 1 : key.stencil == 2 || key.stencil == 3 ? 3 : 2;
+        if (p && ctx_.stencil() && (key.stencil || key.cover) && ref != stencil_ref)
+            flush(), SDL_SetGPUStencilReference(pass, ref), stencil_ref = ref;
+        covered = covered || (p && key.cover);
         return p != nullptr;
     };
     SDL_GPUTextureSamplerBinding bound_sbs[3]{};
@@ -1871,7 +1906,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             SDL_GPUBufferBinding vb{model->vertex_buffer(), 0};
             SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
             SDL_GPUBufferBinding ib{model->index_buffer(), 0};
-            SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            SDL_BindGPUIndexBuffer(pass, &ib, model->index_element_size());
             bound_model = model;
         }
         if (pushed == &v && pushed_lines == lines) return;
@@ -1907,7 +1942,11 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
     push_lighting(VertexLighting{});
     bool vl_on = false;
     const bool spin_mask = which == Items::SpinMask;
-    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0) {
+    // half 6: the second draw of a scene::kFrameAlpha pass whose alpha reaches the full 0x80 on some of
+    // its fragments: those set the stencil's full bit, nothing else (draw_prim). In a picture over a transparent
+    // clear, a glass's (blended as coverage): its cover bit. 7 and 8: a glass's coverage again at the end
+    // (PipelineKey::cover_alpha), where nothing covers the picture.
+    auto draw_prim_one = [&](const Visible& v, const scene::Primitive& p, int half) {
         if (v.item->hide_glass && (p.flags & scene::kGlass)) return;
         // The mask: what covers the picture (not the depth-only, alpha-only or added passes).
         if (spin_mask && (p.flags & (scene::kDepthOnly | scene::kAlphaOnly | scene::kAdditive | scene::kMultiplyDest)))
@@ -1926,6 +1965,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         key.depth_write = !(p.flags & scene::kNoDepthWrite) && !background && half != 2;
         key.depth_bias = (p.flags & scene::kCoplanarOverlay) != 0;
         key.coverage = opt.clear[3] < 1.0f || opt.transmission;
+        // A car on the frame alpha in a picture over a transparent clear (a showroom's): its passes on the frame alpha
+        // as in a race, its glass's alpha blended as coverage, and the stencil's cover bit where it covers the picture
+        // (afterwards the alpha 1 there: View3D's cover pass).
+        const bool cover_fa = (p.flags & scene::kFrameAlpha) && ctx_.stencil() && opt.clear[3] < 1.0f &&
+                              !opt.transmission && !spin_mask;
+        if (cover_fa && !((p.flags & scene::kAlphaBlend) && !(p.flags & scene::kAdditive))) key.coverage = false;
         key.spin_copy = v.copies > 0;
         key.plain = !v.item->wheel_blur && !key.spin_copy && plain_pass(*v.item, p, opt);
         key.gs_filter = key.plain && v.item->texture && v.item->gs_bilinear;
@@ -1937,13 +1982,39 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         if (p.flags & scene::kDepthOnly) {
             key.blend = BlendMode::Opaque, key.depth_only = true;
         } else if (p.flags & scene::kAlphaOnly) {
-            if (!v.item->frame_alpha) return;
+            if (!v.item->frame_alpha && (!(p.flags & scene::kFrameAlpha) || key.coverage)) return;
             key.blend = BlendMode::Opaque, key.alpha = AlphaWrite::Only;
-        } else if (v.item->frame_alpha && !key.coverage) {
-            if ((p.flags & scene::kAdditive) && (p.flags & scene::kDestAlphaAdd))
-                key.blend = BlendMode::DestAlphaAdd; // GS ALPHA 0x58: Cs * Ad + Cd, alpha kept
-            else if (!(p.flags & scene::kKeepAlpha)) key.alpha = AlphaWrite::Write;
+            frame_alpha_written_ = true;
+        } else if ((v.item->frame_alpha || (p.flags & scene::kFrameAlpha)) && !key.coverage) {
+            if ((p.flags & scene::kAdditive) && (p.flags & scene::kDestAlphaAdd)) {
+                key.blend = BlendMode::DestAlphaAdd; // GS ALPHA 0x58: Cs * Ad + Cd
+                // (a car's pass writes its own alpha: a reflection leaves 0x80; the road sheen keeps it)
+                if ((p.flags & scene::kFrameAlpha) && !(p.flags & scene::kKeepAlpha) && !cover_fa) key.alpha = AlphaWrite::Write;
+            } else if (!(p.flags & scene::kKeepAlpha)) key.alpha = AlphaWrite::Write;
             frame_alpha_written_ = frame_alpha_written_ || key.alpha != AlphaWrite::Keep;
+        }
+        // The failing fragments of a pass with GS TEST.AFAIL RGB_ONLY (half 2) leave the frame alpha.
+        if (half == 2 && (p.flags & scene::kFrameAlpha)) key.alpha = AlphaWrite::Keep;
+        // The frame alpha's full 0x80 in the stencil (PipelineKey::stencil): set by the passes that write
+        // it, cleared by those writing less, and tested by the passes with GS TEST.DATE (DATM 0).
+        // (In a picture over a transparent clear a reflection keeps the alpha, the glass's coverage, but tests and
+        // sets the stencil as one that writes it.)
+        if ((p.flags & scene::kFrameAlpha) && ctx_.stencil() && (key.alpha != AlphaWrite::Keep || (cover_fa && (p.flags & scene::kDestAlphaAdd) && !(p.flags & scene::kKeepAlpha))))
+            key.stencil = (p.flags & scene::kDestAlphaTest) ? 3 : (p.flags & scene::kFullAlphaAll) ? 2 : 1;
+        // In a picture over a transparent clear the frame alpha weighs the reflections as in a race, and the stencil's
+        // cover bit keeps where the car covers the picture: set by the opaque colour passes (their frame alpha masked
+        // off, too) and by a glass's fragments at full alpha. Not by an alpha-only pass: that alpha is the reflections'
+        // weight, not what covers (a glass's coverage is laid again at the end, halves 7 and 8).
+        const bool glass = cover_fa && key.blend == BlendMode::Alpha && key.coverage && !key.depth_only;
+        if (half == 6) {
+            if (key.stencil != 1 && !glass) return;
+            key.stencil = key.stencil == 1 ? 2 : 0, key.depth_only = true, key.depth_write = false, key.blend = BlendMode::Opaque;
+            key.alpha = AlphaWrite::Keep, key.plain = key.gs_filter = false;
+        }
+        key.cover = half == 6 ? glass : glass ? (p.flags & scene::kFullAlphaAll) != 0 : cover_fa && key.blend == BlendMode::Opaque && !key.depth_only && key.alpha != AlphaWrite::Only;
+        if (half == 7 || half == 8) {
+            if (!glass) return;
+            key.depth_write = false, key.stencil = 5, key.cover = false, key.cover_alpha = u8(half - 6);
         }
         key.transmission = opt.transmission && !key.depth_only;
         // DrawItem::half_samples: every pass of the item (its depth-only ones too) in model.frag's HALF_SAMPLES
@@ -1957,6 +2028,11 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             const CullMode cull = key.cull;
             key = PipelineKey{};
             key.cull = cull, key.depth_write = false, key.spin_copy = key.spin_mask = true;
+        }
+        if (half == 5) { // the depth pre-pass (DrawItem::depth_prepass)
+            const CullMode cull = key.cull;
+            key = PipelineKey{};
+            key.cull = cull, key.depth_write = true, key.depth_only = key.prepass = true;
         }
         if (!bind(key)) return;
         use_mesh(v, false);
@@ -1980,7 +2056,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         bool blended_prim = key.blend != BlendMode::Opaque;
         // Transparent pictures (composited over the 2D frame): opaque primitives cover fully,
         // whatever their texel alpha (which is reflectivity there).
-        fu.grade2[3] = (opt.clear[3] < 1.0f && !blended_prim) ? 1.0f : 0.0f;
+        // A cut-out on the frame alpha that writes 0x80 on every fragment (scene::kFullAlphaAll): 1, not its filtered
+        // edges' lower alpha (a reflection after it would be weaker along them, a dark line round the cut).
+        const bool full_cut = (p.flags & (scene::kFrameAlpha | scene::kAlphaTest | scene::kFullAlphaAll)) ==
+                                  (scene::kFrameAlpha | scene::kAlphaTest | scene::kFullAlphaAll) &&
+                              key.alpha == AlphaWrite::Write && !blended_prim;
+        fu.grade2[3] = (((opt.clear[3] < 1.0f && !cover_fa) || full_cut) && !blended_prim) ? 1.0f : 0.0f;
         fu.params[0] = !(p.flags & scene::kAlphaTest) ? -1.0f
                        : p.alpha_ref >= 0                ? p.alpha_ref
                        : blended_prim                    ? opt.blend_alpha_ref
@@ -1989,6 +2070,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             p.alpha_ref < 0)
             fu.params[0] = v.item->wheel_blur_alpha_ref;
         if (half == 2 && fu.params[0] >= 0) fu.params[0] += 2.0f; // keep only the failing fragments
+        if (half == 6) fu.params[0] = std::max(fu.params[0], 254.5f / 255.0f); // only the fragments at full alpha
         fu.params[1] = (p.flags & scene::kUnlit) ? 1.0f : 0.0f;
         // kAdditive | kEnvironmentMap: car reflection pass when kUnlit is set or nothing is
         // bound (the PS2 binds the env map at run time; a bound texture only supplies the
@@ -2084,7 +2166,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         fu.wheel_blur[1] = v.item->wheel_blur_lod;
         for (int i = 0; i < 4; ++i) fu.wheel_steps[i] = v.item->wheel_steps[size_t(i)];
         fu.wheel_blur[3] = key.spin_copy && !spin_mask ? float(v.cells) : 0.0f; // (the mask: every copy everywhere)
-        fu.wheel_blur[2] = v.item->fade < 1.0f && !half_samples ? std::max(v.item->fade, 1e-3f) : 0.0f; // (DrawItem::fade)
+        fu.wheel_blur[2] = v.item->fade < 1.0f && !half_samples ? std::max(v.item->fade, 1e-3f) * (v.item->fade_leaving ? -1.0f : 1.0f) : 0.0f; // (DrawItem::fade)
         if (half_samples) { // the even samples (0x5 at 4x) or the odd ones (0xA)
             const u32 all = (1u << ctx_.msaa()) - 1u, even = all & 0x55555555u;
             fu.wheel_blur[3] = float(v.item->half_samples == 1 ? even : all & ~even);
@@ -2094,7 +2176,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         const bool guard = guard_on_ && v.item->guard_band;
         fu.output[1] = guard ? 1.0f : 0.0f; // model.vert sends the colour times w
         fu.output[2] = v.item->texture && v.item->gs_bilinear ? 1.0f : 0.0f;
-        fu.output[3] = (p.flags & scene::kDestAlphaTest) ? 1.0f : 0.0f;
+        fu.output[3] = (p.flags & scene::kDestAlphaTest) && key.stencil != 3 ? 1.0f : 0.0f;
         // The picture's scale, on the items before the late ones (picture_multiply_level).
         const bool multiplied = !v.item->late && !spin_mask;
         const int fix = opt.picture_scale != 1.0f && multiplied ? picture_fix(opt.picture_scale) : 128;
@@ -2197,6 +2279,58 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         SDL_DrawGPUIndexedPrimitives(pass, it->second.count, 1, it->second.first, 0, 0);
         ++stats_.draw_calls;
     };
+    // GT4 sets the frame alpha to 0x80 over the whole picture before its cars (the course's last full-screen
+    // blend writes its source alpha 0x80): a car's reflection adds in full over what its windows show of
+    // the course. Here: before the first scene::kFrameAlpha pass, the alpha 1 and the stencil's full bit set.
+    bool alpha_filled = false;
+    std::vector<std::pair<const Visible*, const scene::Primitive*>> glass_drawn; // (draw_prim_one's halves 7 and 8)
+    // The alpha 1 over the viewport, the colour untouched, with PipelineKey::stencil `stencil` (2: the full bit set;
+    // 4: only where the cover bit is set).
+    auto alpha_quad = [&](u8 stencil) {
+        if (!ensure_quad()) return;
+        PipelineKey key;
+        key.cull = CullMode::None, key.depth_write = false;
+        key.alpha = AlphaWrite::Only, key.alpha_fill = true, key.stencil = stencil;
+        if (!bind(key)) return;
+        flush();
+        SDL_GPUBufferBinding vb{quad_vb_, 0}, ib{quad_ib_, 0};
+        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        bound_model = nullptr; // the next mesh binds its own buffers again
+        VertexUniforms vu{};
+        const Mat4 id;
+        std::copy(id.m.begin(), id.m.end(), vu.mvp);
+        std::copy(id.m.begin(), id.m.end(), vu.model);
+        std::copy(id.m.begin(), id.m.end(), vu.normal_mat);
+        SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof(vu));
+        pushed = nullptr; // (the next mesh pushes its own)
+        const SDL_GPUTextureSamplerBinding sbs[3] = {{ctx_.white_texture(), ctx_.sampler(true, true)},
+                                                     {placeholder_cube(), ctx_.sampler(true, true)},
+                                                     {ctx_.white_texture(), ctx_.sampler(true, true, true)}};
+        bind_samplers(sbs);
+        FragmentUniforms fu{};
+        fu.params[0] = -1, fu.params[1] = 1, fu.params[3] = 1; // flat_color as it is
+        fu.flat_color[3] = 1;
+        fu.light_dir[1] = 1;
+        push_fragment(fu);
+        SDL_DrawGPUIndexedPrimitives(pass, 6, 1, 0, 0, 0);
+        ++stats_.draw_calls;
+    };
+    auto draw_prim = [&](const Visible& v, const scene::Primitive& p, int half = 0) {
+        // (Not in a picture over a transparent clear: its alpha is the coverage, scene::kFrameAlpha passes leave it. Not at
+        // the depth pre-pass (half 5), which comes before the last of the course's passes: they write their alpha first.)
+        if (!alpha_filled && half != 5 && ctx_.stencil() && (p.flags & scene::kFrameAlpha) && !spin_mask && opt.clear[3] >= 1.0f &&
+            !opt.transmission)
+            alpha_filled = true, alpha_quad(2);
+        draw_prim_one(v, p, half);
+        if ((half == 0 || half == 2) && (p.flags & scene::kFrameAlpha) && (p.flags & scene::kAlphaBlend) &&
+            !(p.flags & (scene::kAdditive | scene::kAlphaOnly | scene::kDepthOnly)) && ctx_.stencil() && opt.clear[3] < 1.0f &&
+            !opt.transmission && !spin_mask)
+            glass_drawn.push_back({&v, &p});
+        constexpr u32 kSome = scene::kFrameAlpha | scene::kFullAlphaSome;
+        if ((half == 0 || half == 1) && ctx_.stencil() && (p.flags & (kSome | scene::kFullAlphaAll)) == kSome)
+            draw_prim_one(v, p, 6);
+    };
     // (Depth-only passes too: they follow the blended passes before them in model order.)
     auto prim_blended = [](const scene::Primitive& p) {
         return (p.flags & (scene::kAlphaBlend | scene::kAdditive | scene::kMultiplyDest | scene::kAlphaOnly |
@@ -2213,6 +2347,8 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         constexpr u32 kReflection = scene::kAdditive | scene::kEnvironmentMap | scene::kUnlit;
         return (p.flags & kReflection) == kReflection && p.under_ref >= 0 && p.under_alpha > 0;
     };
+    // DrawItem::model_order: every pass of the item in model order, at its place in the list.
+    auto model_order = [](const Visible& v) { return v.item->model_order && v.item->alpha >= 1.0f; };
     bool solid = opt.wire != WireMode::Only;
 
     // Background (sky, backdrop): everything in model order, no depth writes.
@@ -2221,7 +2357,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
             for (const scene::Primitive& p : v.mesh->primitives) draw_prim(v, p);
     auto draw_blended = [&](const Visible& v) {
         for (const scene::Primitive& p : v.mesh->primitives)
-            if (prim_blended(p) || v.item->alpha < 1.0f)
+            if ((prim_blended(p) || v.item->alpha < 1.0f) && !model_order(v))
                 draw_prim(v, p, v.item->alpha < 1.0f ? 0 : split(p) ? 2 : hole_split(p) ? 4 : 0);
     };
     // Opaque and alpha-tested, item by item; an in-order item's blended primitives follow its
@@ -2256,11 +2392,41 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         const DrawItem* b = vis[i].item;
         return a == b || (a->in_order && b->in_order && b->in_order_join);
     };
+    // DrawItem::depth_prepass: the items' opaque passes, depth only, nearest item first (the list
+    // has them far to near), before the first model_order item.
+    auto depth_prepass = [&] {
+        constexpr u32 kSkip = scene::kAlphaTest | scene::kDestAlphaTest | scene::kNoDepthWrite | scene::kCoplanarOverlay |
+                              scene::kGlass | scene::kAlphaFailBlend;
+        for (size_t i = vis.size(); i-- > 0;) {
+            const Visible& v = vis[i];
+            if (!v.prepass || v.copies > 0 || !model_order(v)) continue;
+            for (const scene::Primitive& p : v.mesh->primitives)
+                if (!prim_blended(p) && !(p.flags & kSkip) && !hole_split(p)) draw_prim(v, p, 5);
+        }
+    };
+    bool prepassed = !solid;
+    size_t prepass_at = vis.size(); // (DrawOptions::prepass_first: the entry it comes before)
+    if (opt.prepass_first) {
+        prepass_at = 0;
+        for (size_t i = 0; i < vis.size(); ++i)
+            if (vis[i].item->depth_reset && vis[i].item->in_order && !vis[i].item->background) prepass_at = i + 1;
+    }
     size_t run = 0; // first entry of the current item (or joined items)
     for (size_t i = 0; i < vis.size(); ++i) {
         const Visible& v = vis[i];
         if (i > 0 && !same_run(i)) run = i;
+        if (!prepassed && i >= prepass_at) prepassed = true, depth_prepass();
         if (v.item->background || !(solid || v.item->helper)) continue;
+        if (model_order(v)) {
+            if (!prepassed) prepassed = true, depth_prepass();
+            for (const scene::Primitive& p : v.mesh->primitives) {
+                if (!prim_blended(p)) draw_prim(v, p);
+                else if (split(p)) draw_prim(v, p, 1), draw_prim(v, p, 2);
+                else if (hole_split(p)) draw_prim(v, p, 3), draw_prim(v, p, 4);
+                else draw_prim(v, p);
+            }
+            continue;
+        }
         for (const scene::Primitive& p : v.mesh->primitives) {
             if (v.item->alpha < 1.0f) continue;
             if (!prim_blended(p)) draw_prim(v, p);
@@ -2275,7 +2441,7 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
     // The other blended primitives: model order, or back to front by mesh distance.
     std::vector<const Visible*> blended;
     for (const Visible& v : vis)
-        if (!v.item->background && !v.item->in_order && (solid || v.item->helper))
+        if (!v.item->background && !v.item->in_order && !model_order(v) && (solid || v.item->helper))
             for (const scene::Primitive& p : v.mesh->primitives)
                 if (prim_blended(p) || v.item->alpha < 1.0f) {
                     blended.push_back(&v);
@@ -2285,6 +2451,12 @@ void View3D::encode(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const Ma
         std::stable_sort(blended.begin(), blended.end(),
                          [](const Visible* a, const Visible* b) { return a->dist > b->dist; });
     for (const Visible* v : blended) draw_blended(*v);
+    // The glasses' coverage where nothing covers the picture (the frame alpha the reflections were weighed by
+    // there: what is behind shows through the glass), then the cover pass: the alpha 1 where a car on the frame
+    // alpha covers the picture (PipelineKey::cover).
+    for (int half : {7, 8})
+        for (const auto& [v, p] : glass_drawn) draw_prim_one(*v, *p, half);
+    if (covered) alpha_quad(4);
     flush();
     // Wireframe.
     if (opt.wire != WireMode::Off)
@@ -2558,11 +2730,12 @@ SDL_GPUTexture* View3D::render_offscreen(int slot, int w, int h, const Mat4& vie
     dt.clear_depth = kFarDepth;
     dt.load_op = SDL_GPU_LOADOP_CLEAR;
     dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
-    dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-    dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+    dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
     dt.cycle = true;
     DrawStats keep = stats_;
     SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+    if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
     encode(cmd, pass, view, proj, eye, items, opt);
     SDL_EndGPURenderPass(pass);
     SDL_SubmitGPUCommandBuffer(cmd);
@@ -2670,10 +2843,11 @@ SDL_GPUTexture* View3D::render_env_cube(const Vec3& pos, const std::vector<DrawI
         dt.clear_depth = kFarDepth;
         dt.load_op = SDL_GPU_LOADOP_CLEAR;
         dt.store_op = SDL_GPU_STOREOP_DONT_CARE;
-        dt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
-        dt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        dt.stencil_load_op = ctx_.stencil() ? dt.load_op : SDL_GPU_LOADOP_DONT_CARE; // (the frame alpha's full bit: PipelineKey::stencil)
+        dt.stencil_store_op = ctx_.stencil() ? dt.store_op : SDL_GPU_STOREOP_DONT_CARE;
         dt.cycle = true;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dt);
+        if (ctx_.stencil()) SDL_SetGPUStencilReference(pass, 1);
         encode(cmd, pass, look_at(pos, pos + kDir[f], kUp[f]), proj, pos, items, o);
         SDL_EndGPURenderPass(pass);
         if (resolve) { // the face into its layer (the cube cycled at the first, as above)

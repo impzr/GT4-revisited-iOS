@@ -44,6 +44,10 @@ struct DrawOptions {
     // colour with alpha = 1 - that (its coverage), so the target's alpha must be 1 there
     // beforehand. Needs clear = (0, 0, 0, 1); composite_alpha is not applied.
     bool transmission = false;
+    // DrawItem::depth_prepass at the start of the opaque items (after the last depth_reset one)
+    // instead of before the first model_order item: what lies behind those items' opaque passes
+    // is not shaded, the course drawn before them too.
+    bool prepass_first = false;
     Vec3 light_dir{0.45f, 0.8f, 0.4f}; // towards the light, world space
     float ambient = 0.35f;
     float alpha_ref = 0.5f;            // alpha test threshold for kAlphaTest (opaque primitives)
@@ -59,6 +63,9 @@ struct DrawOptions {
     // The road sheen's viewer (the light model's, in eye space): this far along the camera's up axis.
     // GT3's renderer has it at (0, 2, 0); 0 puts it at the camera itself.
     float sheen_viewer_up = 2.0f;
+    // A spinning modelled rim's copies (DrawItem::spin_turn): how far apart they may lie at its edge, in
+    // pixels (spin_copy_count). Twice the gap draws half the copies, down to one a sample.
+    float spin_copy_gap = 1.5f;
     float light_ambient[3] = {0.3f, 0.3f, 0.3f};
     float light_diffuse[3] = {1.0f, 1.0f, 1.0f};
     float light_specular[3] = {0.7f, 0.7f, 0.7f}; // with scene::Material specular
@@ -283,10 +290,11 @@ u8 gs_bilinear_texel(const u8* px, int w, int h, float u, float v);
 int spin_copy_at(int x, int y, int sample, int cells);
 // How many copies a rim `radius_px` pixels across (its radius) is drawn as whose copies spread
 // `spread_px` pixels at its edge, at `samples` a pixel (1 without sample masks): powers of two from
-// `samples` up while they would lie more than 1.5 pixels apart, at most 16 cells and as many as
-// lie 1.5 pixels apart over a radian of its edge (a small rim's blur hides its spokes sooner; 64
-// from 96 pixels).
-int spin_copy_count(float spread_px, float radius_px, int samples);
+// `samples` up while they would lie more than `gap` pixels apart (DrawOptions::spin_copy_gap), at most
+// 16 cells and as many as lie `gap` pixels apart over a radian of its edge (a small rim's blur hides its
+// spokes sooner; 64 from 96 pixels). These limits are for a gap of 1.5 and shrink as it grows: at 3, 8
+// cells and 32 copies.
+int spin_copy_count(float spread_px, float radius_px, int samples, float gap = 1.5f);
 // The pixels the cells' pattern repeats over (1: one cell; 2 x 2 up to 4 cells, else 4 x 4), and so
 // the taps of View3D's filter weighing every cell alike: two bilinear taps a pixel apart each way
 // (a 3 x 3 tent, 1 2 1) or four (1 2 2 2 1).
@@ -348,6 +356,20 @@ struct DrawItem {
     // opaque meshes follow that item's opaque ones, its blended ones that item's blended ones
     // (the course's moving nodes, gtm1::AnimatedNodes, with the scenery they were taken from).
     bool in_order_join = false;
+    // Every pass in model order, opaque and blended interleaved, at the item's place in the list
+    // (never in the blended pass after the opaque items; ignored while the item fades, alpha < 1).
+    // A car's program runs its draws so: an opaque part drawn after a decal that wrote no depth
+    // covers it where the part lies in front of the body (a plate in a recess under a stripe
+    // running down the tail), and the glass leaves its depth before the parts behind it are
+    // drawn (a banner on the rear window stays over the interior). The items behind such an item
+    // are to come before it in the list: its glass hides what is drawn after it.
+    bool model_order = false;
+    // With model_order: the item's opaque passes first write their depth alone, nearest item first,
+    // before the first model_order item is drawn, so that what they hide is not shaded (the cars
+    // drawn far to near, overlapping). Not its blended, alpha-tested, depth-only, coplanar or glass
+    // passes; not while it fades, spins or blurs, or where GT3's guard band or far plane drops a
+    // part of it (no_color.frag drops nothing).
+    bool depth_prepass = false;
     // With in_order: once the item (with the items joined to it) is drawn, the depth buffer is
     // reset to the far plane's, as GT3 resets its Z after the course backdrop (slot 22): the
     // items after it cover it wherever its planes lie (presentation §M2, frame order).
@@ -409,6 +431,9 @@ struct DrawItem {
     // depth keeps what lies behind it sharp. The main view then evens out the cells over the rim
     // (spin_resolve). Without the shader variant (GpuContext::spin_copies) it is drawn once, plain.
     float spin_turn = 0;
+    float spin_copy_gap = 0; // its own DrawOptions::spin_copy_gap (0: the view's)
+    int spin_copy_least = 0; // at least this many copies at any size (a power of two up to 16; 0: one a sample)
+    int spin_copy_most = 0;  // and at most this many (a power of two, no fewer than the samples; 0: as many as spin_copy_count says)
     // Drawn only into the mask of the spin_turn items' filter (Items::SpinMask, spin_resolve), and
     // left out of every other pass: a shape across a spinning modelled rim (race::spin_mask_shape: a
     // disc on its face and a sidewall to the tyre) that stands for the area its copies sweep, so the
@@ -433,6 +458,10 @@ struct DrawItem {
     // passes keep their depth, blended ones their blend): course nodes fading in or out as a
     // view's visibility list changes (race::SceneryFade); the ghost car (presentation §G11).
     float fade = 1.0f;
+    // fade's share drawn from the pixels the same share fading in leaves (the other end of the dither): a node
+    // fading out of a visibility list and one fading in at the same time (a far and a near model of the same
+    // building swapped between two lists) cover every pixel between them, not the same ones.
+    bool fade_leaving = false;
     // With MSAA (and sample masks: not OpenGL ES): instead of fade's dither, the item writes half of each pixel's
     // samples, 1 the even ones, 2 the odd ones (model.frag's HALF_SAMPLES variant), depth test and writes kept: the
     // ghost car, as GT3's every other row (presentation §G11). 0: off.

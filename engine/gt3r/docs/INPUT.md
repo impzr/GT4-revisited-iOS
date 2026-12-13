@@ -51,8 +51,12 @@ is connected, never in VR builds). Left/Right changes it; Cross does nothing
 there. Auto takes a wheel SDL lists, then one known only by its forces,
 otherwise the first free gamepad, otherwise any other joystick (SDL also lists flight sticks and some
 keyboards, mice and macro pads as joysticks, so those never take a player's
-gamepad); Settings shows it as "Auto: <name>". A device chosen by name is used
-whatever its type.
+gamepad); Settings shows it as "Auto: <name>". A controller that drops out and comes
+back is its player's again, even if another gamepad stood in for it meanwhile. A device
+chosen by name is used whatever its type.
+
+The log says when a controller connects (over USB or Bluetooth, its ids, SDL's driver) and
+disconnects.
 
 The kind of device in use picks the buttons; players don't choose a layout:
 
@@ -250,6 +254,8 @@ steering_curve = 1.00  ; race steering = |x|^curve, 0.5..2.5 (see Race controls)
 wheel_steering_curve = 1.00 ; the same for a wheel
 steering_deadzone = 0.08 ; race steering's dead zone, 0..0.3 (see Race controls)
 wheel_steering_deadzone = 0.00 ; the same for a wheel
+clutch_grip = 1.00     ; how far the Clutch is pulled in where the clutch starts to grip, 0.05..1 (see Clutch pedal)
+clutch_engaged = 0.00  ; how far it is pulled in where the clutch is fully engaged, 0..0.95, below clutch_grip
 phone_vibration = off  ; Android, player 1 only: rumble on the device's own motor (see Native features)
 mouse_steering = off   ; computers: off | steer | pedals (see Mouse steering)
 mouse_steering_width = 0.50 ; the part of the window's width from full lock left to full lock right, 0.1..1
@@ -457,6 +463,68 @@ cut to a new shot instead (presentation §G3). On a quick menu's main page,
 Triangle or Square leave at once as its EXIT, except in championships
 (presentation §C2).
 
+### Clutch pedal
+
+Ours: GT3 works the clutch for the driver (physics §2.4). Bind **Clutch** (Settings →
+Controls, the race controls' **clutch and H-pattern shifter** rows; `Clutch` in
+`[playerN.race]`) to a wheel's clutch pedal, a trigger or a button, and in MT you work
+it yourself; nothing is bound by default, and in AT it does nothing.
+
+- Pressed home, the clutch is open: the engine revs freely and the gears change
+  without the shift's throttle cut and blip.
+- Off home it slips, passing up to 1.5 times the engine's full-throttle torque as the
+  pedal comes up, and locks once the engine and wheels turn together. A locked clutch
+  slips again when the engine's torque is more than the pedal lets it carry.
+- So you pull away yourself: hold the revs and let the pedal out. GT3's launch at a
+  set rpm is gone.
+- It takes up gradually: as the engine nears the speed the clutch is pulling it to, the
+  clutch eases off (over about 0.15 s of the engine's own inertia), so the lock comes
+  without a jolt.
+- The engine never stalls: letting the pedal out with too few revs, the clutch passes
+  no more than keeps the engine at idle, and the car pulls away on the engine's own
+  torque. Below idle a locked clutch slips; it locks again about 50 rpm above idle.
+- Shifting without it still works, as GT3's clutchless shift.
+- The handbrake no longer opens the clutch for you, as GT3's does on cars whose driven
+  axle is the rear: pull it alone and the engine keeps driving against it; press the clutch
+  with it for GT3's handbrake turn.
+
+**Clutch starts to grip at** and **Clutch fully engaged at** (Settings → Controls,
+under the **Clutch** row once one is bound; `clutch_grip` and `clutch_engaged` in `[playerN]`) set
+where on the pedal's or trigger's travel the clutch takes up, each as how far it is
+pulled in (0% released, 100% all the way). Pulled in further than the grip point the
+clutch is fully disconnected; let out past the engaged point it is fully connected and
+the trigger changes nothing more; between the two it slips. Setting one past the other
+pushes the other along (they stay at least 5% apart). The defaults (100%, 0%) use the
+whole travel. A trigger usually feels better with margins at both ends, for example
+grip at 75% and engaged at 25%. The race records the clutch after these, so a replay
+plays back the same whatever they are later.
+
+The race records the pedal with each frame (race record version 9, which older versions
+don't read). Online, the others' games see the car
+through its states; its frames reach them without the pedal.
+
+### H-pattern shifter
+
+Ours: GT3's gearbox only shifts one gear up or down (R2 / L2) and has no neutral, so
+a wheel's gated shifter gets race controls of its own: **Gear 1** to **Gear 7** and
+**Gear R** (Settings → Controls, the race controls' **H-pattern shifter** rows;
+`Gear1` .. `Gear7`, `GearR` in `[playerN.race]`). Nothing is bound by default, and
+any button or key can stand in for a gate. They work in MT; in AT they do nothing.
+
+- A gear's gate: the race presses R2 or L2 for the player, every other frame (GT3's
+  shift lock-out takes a release between two shifts), until the car is in that
+  gear: 2nd to 5th is three up-shifts in 0.1 s. A gate above the car's top gear is
+  its top gear. While a gate drives the gearbox, the player's own shift buttons
+  are ignored.
+- **Gear R**: while it is held, the throttle drives the reverse input (Triangle),
+  GT3's reverse in MT, so the throttle backs the car up.
+- Neutral (no gate): the car keeps its gear, and R2 / L2 shift as ever. A gear
+  chosen with a gate is still reached after the gate is let go, so a button tapped
+  once selects its gear; reverse lasts only while its gate is held.
+
+The race reads (and records) the shifts as pad presses, as a DualShock 2 would
+make them, so replays play them back (`src/race/h_shifter.h`).
+
 ### Song controls
 
 Ours, with the [player's own music](MUSIC.md) or the disc's: in a
@@ -593,7 +661,7 @@ Each screen picks a layout:
 | Layout | Controls |
 |---|---|
 | Menu (default) | D-pad (slide between directions), Cross / Circle / Square / Triangle, L1, R1, Select, Start. Taps away from the controls go to the screen underneath |
-| Driving (race screen, while racing; its pause and quick menus use Menu) | Left and Right buttons in the bottom corner (a thumb can rock from one to the other; `steering = buttons`, the default): they press the race pad's D-pad, so the car steers as GT3 steers with a DualShock 2's D-pad (full lock, turned in at its slow digital rate and let back faster). With `steering = drag`, a steering zone on the left half instead: put a finger down anywhere and drag sideways (the touch-down point is centre). Gas (Cross) and brake (Square) pedals on the right: the higher the finger on the pedal, the more pressure; a finger can slide from brake to gas. Shift up / down above the pedals, reverse above shift up, handbrake (Circle) left of the brake, and pause (Start) and camera at the top; they press the race pad's buttons, so they work with any [race layout](#race-controls). Reverse is GT3's own reverse (Triangle): hold it to back up (it takes over from the gas while held, as in GT3), then press the gas to drive forward again. It sits out of the way of the thumb on the pedals (on 20:9 phones in the side bar, clear of the lap times), and only a finger put down on it reverses: a thumb sliding onto it never does, and one on it can slide on to the pedals. Where the screen is too short for it above shift up (the largest control sizes), it sits above the handbrake. Left of pause, Previous / Next song (the [song controls](#song-controls)): hidden until shown in the layout editor. A finger put down on the open screen, at least 20 units from every control (with tilt steering the steering zone is open screen), looks around (`look = drag`; Settings → Touch → Look around): drag sideways to turn the view, 96 units (15 % of the 640-unit width) for 90°, twice that for behind; lift it and the view turns back ahead |
+| Driving (race screen, while racing; its pause and quick menus use Menu) | Left and Right buttons in the bottom corner (a thumb can rock from one to the other; `steering = buttons`, the default): they press the race pad's D-pad, so the car steers as GT3 steers with a DualShock 2's D-pad (full lock, turned in at its slow digital rate and let back faster). With `steering = drag`, a steering zone on the left half instead: put a finger down anywhere and drag sideways (the touch-down point is centre). Gas (Cross) and brake (Square) pedals on the right: the higher the finger on the pedal, the more pressure; a finger can slide from brake to gas. Shift up / down above the pedals, reverse above shift up, handbrake (Circle) left of the brake, and pause (Start), camera and look back (REAR: L1, held) at the top; they press the race pad's buttons, so they work with any [race layout](#race-controls). Reverse is GT3's own reverse (Triangle): hold it to back up (it takes over from the gas while held, as in GT3), then press the gas to drive forward again. It sits out of the way of the thumb on the pedals (on 20:9 phones in the side bar, clear of the lap times), and only a finger put down on it reverses: a thumb sliding onto it never does, and one on it can slide on to the pedals. Where the screen is too short for it above shift up (the largest control sizes), it sits above the handbrake. Left of pause, Previous / Next song (the [song controls](#song-controls)): hidden until shown in the layout editor. A finger put down on the open screen, at least 20 units from every control (with tilt steering the steering zone is open screen), looks around (`look = drag`; Settings → Touch → Look around): drag sideways to turn the view, 96 units (15 % of the 640-unit width) for 90°, twice that for behind; lift it and the view turns back ahead |
 | Photo (a paused replay's photo mode; ours) | A left stick in the bottom-left corner (the pad's left stick: drag the knob, out to its rim for full speed) moves the camera; UP / DOWN on the right (R2 / L2) raise and lower it, ROLL L / ROLL R beside them roll it while held; BACK (Circle), MENU (the camera menu: follow setting, shutter, aperture, aspect, orientation and grid, each row between < and >) and SAVE (Cross) along the top. No D-pad. The crosshair in the centre is a button: held for half a second it focuses where it points (it flashes red when focused). One finger elsewhere on the open screen aims the view, the picture following the finger; two fingers pinch to zoom. Like a replay's, the controls fade off the picture 3 s after the last touch, all but SAVE, which stays (a tap on it saves without bringing the others back) |
 
 ```ini

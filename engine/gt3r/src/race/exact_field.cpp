@@ -86,6 +86,10 @@ u16 frame_value(float u, const std::function<ex::F(ex::F)>& shape) {
 // a wheel's pedal curves) is that pressure's fraction (from c on: the shaping's own least step).
 ex::PadFrame pad_frame(const PadState& p, const ExactHuman& h, const ex::ProgramData& d, const ex::PadConstants& k) {
     ex::PadFrame f = ex::pad_read(pad_reading(p, h), d);
+    if (p.has_clutch) { // ours: a clutch pedal (sim::exact::pedal_clutch)
+        f.flags = u8(f.flags | ex::kPadClutch);
+        f.clutch = p.clutch;
+    }
     if (h.original_response) return f;
     const ex::F one = ex::F::raw(0x3F800000);
     const std::function<ex::F(ex::F)> plain = [&](ex::F x) { return x + k.analog_jump * (one - x); };
@@ -280,6 +284,9 @@ public:
         // The players behind the opponents (or on the given slot), player 2 next; the opponents on the other slots in their
         // order.
         int p1 = std::clamp(cfg_.player_slot >= 0 ? cfg_.player_slot : n_opp, 0, slots - 1);
+        // Ours (Expert mode > Shuffle grid): the player at the field's 80% place (race::shuffle_player_place), not on the
+        // given slot; the opponents draw the places left below.
+        if (cfg_.shuffle_grid) p1 = std::min(shuffle_player_place(n_opp + 1) - 1, slots - 1);
         int p2 = p1 + 1 < slots ? p1 + 1 : p1 - 1;
         std::vector<int> free;
         auto remote_slot = [&](int s) {
@@ -289,7 +296,11 @@ public:
             if (s != p1 && !(humans_ > 1 && s == p2) && !remote_slot(s)) free.push_back(s);
         std::vector<int> place(opps.size());
         for (size_t i = 0; i < place.size(); ++i) place[i] = int(i);
-        if (cfg_.grid_by_power) place = gt_grid_places(figure);
+        // The attempt's drawn seed (FieldConfig::shuffle_seed: one draw shared by the attempt's builds, so the pre-race
+        // entry list shows the grid the race starts on) or a fresh draw here.
+        if (cfg_.shuffle_grid)
+            place = shuffle_grid_places(n_opp, cfg_.shuffle_seed ? *cfg_.shuffle_seed : shuffle_grid_seed());
+        else if (cfg_.grid_by_power) place = gt_grid_places(figure);
         std::vector<int> slot_of(opps.size());
         for (size_t i = 0; i < place.size(); ++i) slot_of[i] = free[size_t(place[i])];
         // A free practice's grid (the pre-race menus after it): a slot for every car, each once.
@@ -309,11 +320,12 @@ public:
                          g.size(), opps.size() + 1);
             }
         }
-        if (cfg_.grid_by_power) {
+        if (cfg_.grid_by_power || cfg_.shuffle_grid) {
             std::string grid;
             for (size_t i = 0; i < opps.size(); ++i)
                 grid += (grid.empty() ? "" : ", ") + opps[i].label + " " + std::to_string(slot_of[i] + 1);
-            LOG_INFO("Race (exact): the grid by weight per power (place 1 pole): %s", grid.c_str());
+            LOG_INFO("Race (exact): the grid %s (place 1 pole): %s",
+                     cfg_.shuffle_grid ? "drawn at random" : "by weight per power", grid.c_str());
         }
         // The setup.
         ex::RaceSetup rs;
@@ -321,6 +333,8 @@ public:
         rs.db = &db;
         rs.course = course_;
         rs.made_grid = made ? ex::MadeGrid::On : ex::MadeGrid::Off;
+        rs.section = opts_.section && opts_.kind == ex::Conductor::SinglePlayer;
+        rs.section_start = opts_.section_start, rs.section_finish = opts_.section_finish;
         static const std::vector<u8> kNoEvent(0x200, 0);
         rs.event = ev && ev->bytes.size() >= 0x1F4 ? ev->bytes : ByteSpan(kNoEvent.data(), kNoEvent.size());
         ex::RaceConfig own_rules{};
@@ -667,7 +681,7 @@ public:
         std::vector<Before> before(cars_.size());
         for (size_t i = 0; i < cars_.size(); ++i) {
             const ex::Car& c = race_->cars()[i];
-            before[i] = {s16(c.laps - c.lap_base), c.sector, c.finished, c.x530};
+            before[i] = {shown_laps(c), c.sector, c.finished, c.x530};
             cars_[i].prev = cars_[i].state;
         }
         if (failed_) return;
@@ -745,7 +759,7 @@ public:
             if (k < 0 || size_t(k) >= cars_.size() || k == ghost_car_) continue;
             const ex::Car& c = race_->cars()[size_t(k)];
             const Before& b = before[size_t(k)];
-            const s16 laps = s16(c.laps - c.lap_base);
+            const s16 laps = shown_laps(c);
             if (laps > b.laps && b.laps >= 1 && !b.finished) {
                 LapCrossing x;
                 x.line = true;
@@ -1130,10 +1144,13 @@ private:
     }
     const CarView& opp(int i) const { return cars_.at(size_t(opp0_ + i)); }
     int id_of(int k) const { return k == 0 ? -1 : k == 1 && humans_ > 1 ? -2 : k == ghost_car_ ? -3 : k - opp0_; }
-    int lap_count(int k) const {
-        const ex::Car& c = race_->cars()[size_t(k)];
-        return std::max(0, int(c.laps) - int(c.lap_base));
+    // Car c's laps as the screen counts them: its laps less the lap base. A point-to-point section (ours) runs one lap: its
+    // start line crossings count for the ranking only (lap 1 until the car finishes, 2 after).
+    s16 shown_laps(const ex::Car& c) const {
+        if (race_->flow_inputs().section) return s16(c.finished != 0 ? 2 : 1);
+        return s16(c.laps - c.lap_base);
     }
+    int lap_count(int k) const { return std::max(0, int(shown_laps(race_->cars()[size_t(k)]))); }
     int completed(int k) const { return std::max(0, lap_count(k) - 1); }
     // Car k's laps: the lap clock since its last line crossing (lap 1: since GO), its own best (car + 0x16C4) and its race
     // entry's best and lap sum (entry + 0x11F0, + 0x220).
@@ -1156,6 +1173,7 @@ private:
     }
     double distance(int k) const {
         const ex::Car& c = race_->cars()[size_t(k)];
+        if (race_->flow_inputs().section) return double(ex::section_distance(c, course_->query->lap_length()).host());
         return double(completed(k)) * double(course_->query->lap_length().host()) + double(c.f3e4.host());
     }
     int sectors() const { return course_->query->sectors(); }

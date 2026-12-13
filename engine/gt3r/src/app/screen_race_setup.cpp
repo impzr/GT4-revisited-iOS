@@ -7,6 +7,7 @@
 #include "app/screen_race_impl.h"
 #include "race/course_ahead.h"
 
+#include "base/game_random.h"
 #include "base/parallel_for.h"
 #include "formats/texture_pack.h"
 #include "game/data/mod_event_def.h"
@@ -30,6 +31,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
     reset_session_best(); // a new visit: the runs and retries that follow share it
     qm_items_ = {};       // ... and its quick menus' item switches (menus §11)
     practice_best_.clear(), practice_grid_.clear(), practice_entry_best_.clear(); // ... and its free practices' times and grid
+    shuffle_grid_seed_.reset(); // ... and the drawn grid: a new attempt draws again
     kept_opponents_.clear(); // ... and its opponents' models (built with its settings and course: race/kept_models.h)
     kept_second_.clear();    // (and player 2's)
     // Speed unit: the game language's (language_units: mph in US English, else km/h, like the
@@ -41,7 +43,7 @@ void RaceScreen::start(App& app, const Replay* replay) {
     env_cube_on_ = app.config().get("video", "car_reflections").value_or("on") != "off";
     if (SDL_getenv("GT3R_NO_ENV")) env_cube_on_ = false;
     shadows_on_ = app.config().get("video", "car_shadows").value_or("on") != "off";
-    full_car_detail_ = app.full_car_detail();
+    car_detail_ = app.car_detail();
     showroom_wheels_ = app.showroom_wheels();
     heat_haze_ = to_lower(app.config().get("video", "heat_haze").value_or("off")) == "on";
     vignette_ = to_lower(app.config().get("video", "replay_vignette").value_or("on")) != "off";
@@ -709,11 +711,19 @@ bool RaceScreen::build_vehicle(App& app) {
         // (A mod event race may list its own grid: GameRequest::listed_grid.)
         cfg.grid_by_power = from_menu_ && ((launch_.request.mode.rfind("go_", 0) == 0 && !race_listed_grid_) || race_grid_by_power_);
         cfg.grid_hp = app.vfs() && language_units(app.vfs()->language()).power_hp;
+        cfg.shuffle_grid = game::career_shuffle_grid(launch_.request.mode, launch_.request.expert_shuffle_grid);
+        // Ours (Shuffle grid): one draw per attempt, shared by the attempt's builds — the pre-race entry list shows the
+        // draw the START rebuild lines the cars up on (race::FieldConfig::shuffle_seed).
+        if (cfg.shuffle_grid) {
+            if (!shuffle_grid_seed_) shuffle_grid_seed_ = race::shuffle_grid_seed();
+            cfg.shuffle_seed = shuffle_grid_seed_;
+        }
         cfg.grid_slots = practice_grid_;
         // A race replay's field as its run had it, wherever it is played (the theater has
         // its own launch and today's settings).
         if (replaying_ && replay_.grid_by_power) cfg.grid_by_power = *replay_.grid_by_power;
         field_grid_by_power_ = cfg.grid_by_power;
+        field_made_grid_ = cfg.made_grid;
         const std::string car2 = preset_.car2.empty() ? car_.label : preset_.car2;
         if (two_player_) {
             battle_ = replaying_ && replay_.battle ? *replay_.battle : live_battle(app);
@@ -740,6 +750,8 @@ bool RaceScreen::build_vehicle(App& app) {
             else if (two_player_ && preset_.laps <= 0) race_laps_ = menu::flow::option_laps(&app.config());
             if (two_player_) battle_.laps = race_laps_;
             if (online_) race_laps_ = std::max(1, preset_.laps);
+            // Ours: a mod event race's point-to-point section runs once, start to finish (issue 707).
+            if (race_section_ && !replaying_) race_laps_ = 1;
         }
         // A replay: the race from its record (no grid, car or event decisions made again).
         ExactFieldOptions o = exact_options(app);
@@ -755,6 +767,8 @@ bool RaceScreen::build_vehicle(App& app) {
         o.records_off = backdrop_;
         o.locked = race_preview_; // (the Preview's runner 0x100538, after building the race)
         o.laps = race_laps_;
+        o.section = race_section_ && !replaying_;
+        o.section_start = race_section_start_, o.section_finish = race_section_finish_;
         // The tire wear multiplier (Expert mode > Tire wear): the same GT Mode scope
         // as the laps above (`ev`, the laps block's, fetched again here).
         const data::Event* ev = db_.event(race_event_);
@@ -815,8 +829,9 @@ bool RaceScreen::build_vehicle(App& app) {
                         car2_visual_ = std::make_shared<CarVisual>(*app.gpu(), *f2, m2, ws2, paint2,
                                                                    w2 ? ByteSpan(*w2) : ByteSpan{}, bm2,
                                                                    sh2.car_span(), sh2.wheel_span(), sh2.stand_in, sh2.tyre,
-                                                                   race::CarBuild{&shared_builds_, false});
-                        car2_visual_->set_full_detail(full_car_detail_);
+                                                                   race::CarBuild{&shared_builds_, false,
+                                                                                  app.generate_mod_lods() &&
+                                                                                      car_detail_ != render::CarDetail::Full});
                         if (brake_parts_) car2_visual_->set_brake_parts(*brake_parts_);
                     }
                     if (car2_visual_) kept_second_.keep({{key, car2_visual_}}, custom, pack);
@@ -902,8 +917,8 @@ void RaceScreen::build_player_visual(App& app, const std::string& model, ByteSpa
     car_visual_ = std::make_unique<CarVisual>(*app.gpu(), car_file, model, car_.wheels, preset_.paint,
                                               wheel_file ? ByteSpan(*wheel_file) : ByteSpan{}, body_mod,
                                               showroom.car_span(), showroom.wheel_span(), showroom.stand_in, showroom.tyre,
-                                              race::CarBuild{&shared_builds_});
-    car_visual_->set_full_detail(full_car_detail_);
+                                              race::CarBuild{&shared_builds_, true,
+                                                             app.generate_mod_lods() && car_detail_ != render::CarDetail::Full});
     if (brake_parts_) car_visual_->set_brake_parts(*brake_parts_);
     camera_car_.reset();
     camera2_car_.reset();
@@ -1079,7 +1094,10 @@ void RaceScreen::load_opponent_cars(App& app, const RaceField& f) {
             lock.unlock();
             built[k] = std::make_shared<CarVisual>(*app.gpu(), *f, o.model, ws, o.paint, wf ? ByteSpan(*wf) : ByteSpan{},
                                                    o.bm, sh.car_span(), sh.wheel_span(), in_turn(sh.stand_in),
-                                                   in_turn(sh.tyre), race::CarBuild{&shared_builds_, false});
+                                                   in_turn(sh.tyre),
+                                                   race::CarBuild{&shared_builds_, false,
+                                                                  app.generate_mod_lods() &&
+                                                                      car_detail_ != render::CarDetail::Full});
         } catch (const std::exception& e) {
             LOG_WARN("Race: opponent model %s: %s", o.model.c_str(), e.what());
         } catch (...) { // (parallel_for's work must not throw)
@@ -1095,7 +1113,6 @@ void RaceScreen::load_opponent_cars(App& app, const RaceField& f) {
             try {
                 uploads[k].run();
                 std::shared_ptr<CarVisual>& v = by_model[todo[k]->key] = std::move(built[k]);
-                v->set_full_detail(full_car_detail_);
                 if (brake_parts_) v->set_brake_parts(*brake_parts_);
             } catch (const std::exception& e) {
                 LOG_WARN("Race: opponent model %s: %s", todo[k]->model.c_str(), e.what());
@@ -1173,6 +1190,7 @@ void RaceScreen::reset_run_state() {
     track_->lap_reset(0);
     track_->lap_update(vehicle_->state().position, 0);
     controls_.reset();
+    shifter_.reset();
     rumble_.reset();
     step_.reset();
     camera_.snap(vehicle_->state());
@@ -1211,6 +1229,7 @@ void RaceScreen::reset_run_state() {
     finished2_ = false;
     finish_position2_ = 0;
     controls2_.reset();
+    shifter2_.reset();
     if (manual2_ >= 0) controls2_.config().automatic = manual2_ == 0;
     rumble2_.reset();
     if (field_ && field_->has_second()) {

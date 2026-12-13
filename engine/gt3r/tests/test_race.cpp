@@ -32,6 +32,7 @@
 #include "race/exact_car.h"
 #include "race/exact_field.h"
 #include "race/exact_setup.h"
+#include "base/game_random.h"
 #include "disc/core_image.h"
 #include "sim/exact/race.h"
 #include "race/interp.h"
@@ -60,6 +61,7 @@
 #include <algorithm>
 #include <map>
 #include <cmath>
+#include <numeric>
 #include <set>
 #include <cstdlib>
 #include <cstring>
@@ -113,6 +115,50 @@ TEST(race_billboard_corners_stand_upright) {
     check({0.988f, 0.012f, 0.988f, 0.012f}, {0.988f, 0.988f, 0.012f, 0.012f}, {-1, 1, -1, 1}, {0, 0, 1, 1});
     // Smokey Mountain South: slightly turned UVs, by column from the right (mirrored).
     check({1.002f, 0.998f, 0.002f, -0.002f}, {0.002f, 1.002f, -0.002f, 0.998f}, {-1, -1, 1, 1}, {1, 0, 1, 0});
+}
+
+TEST(race_billboards_alpha_fail_blend) {
+    // GT4R #529: BLBd sprites draw with GS ALPHA 0x44 and TEST ATE=1, ATST=EQUAL, AREF=0x80,
+    // AFAIL=FB_ONLY so opaque texels (0x80) write depth while semi-transparent texels (Route 5's
+    // streetlamp flares and soft foliage edges) still blend without depth writes.
+    Bytes b(0x90, 0);
+    auto wr16 = [&](size_t o, u16 v) { b[o] = u8(v), b[o + 1] = u8(v >> 8); };
+    auto wr32 = [&](size_t o, u32 v) {
+        b[o] = u8(v), b[o + 1] = u8(v >> 8), b[o + 2] = u8(v >> 16), b[o + 3] = u8(v >> 24);
+    };
+    auto wrf = [&](size_t o, float f) {
+        u32 v;
+        std::memcpy(&v, &f, 4);
+        wr32(o, v);
+    };
+    std::memcpy(b.data(), "BLBd", 4);
+    wr16(0x10, 1);    // 1 list
+    wr16(0x14, 1);    // 1 type
+    wr32(0x18, 0x30); // list_ptrs
+    wr32(0x1C, 0x90); // tex_off (past end: untextured)
+    wr32(0x24, 0x50); // type_off
+    wr32(0x30, 0x34); // list 0 offset
+    wr32(0x34, 1);    // 1 sprite in list 0
+    wr16(0x38, 0);    // type 0
+    wr16(0x3A, 1);    // param 1
+    wrf(0x3C, 10.0f); // x
+    wrf(0x40, 5.6f);  // y
+    wrf(0x44, 22.0f); // z
+    wrf(0x50, 3.6f);  // half-width
+    wrf(0x54, 7.2f);  // height
+    wr32(0x58, 0x60); // uvp (4 * 8 bytes: 0x60..0x80)
+    wr32(0x5C, 0x80); // colp (4 * 4 bytes: 0x80..0x90)
+    const float uv[8] = {1, 0, 1, 1, 0, 0, 0, 1};
+    for (int i = 0; i < 8; ++i) wrf(0x60 + 4 * size_t(i), uv[i]);
+    for (int c = 0; c < 4; ++c) wr32(0x80 + 4 * size_t(c), 0x4D51736Bu); // Route 5 streetlamp color
+
+    const scene::Model m = race::Billboards::build_model(b, "route5");
+    CHECK(m.meshes.size() == 1);
+    CHECK(m.meshes[0].primitives.size() == 1);
+    const scene::Primitive& p = m.meshes[0].primitives[0];
+    const u32 want = scene::kAlphaBlend | scene::kAlphaTest | scene::kAlphaFailBlend | scene::kUnlit | scene::kDoubleSided;
+    CHECK(p.flags == want);
+    CHECK(near(p.alpha_ref, (0x7F + 0.5f) / 128.0f, 1e-6f));
 }
 
 TEST(race_stick_mapping) {
@@ -471,19 +517,40 @@ TEST(race_focus_loss) {
     CHECK(race::focus_loss(false, false, true) == FocusLoss::None);
 }
 
-// The car LOD by camera distance (< 30 m, < 80 m, beyond; at most the model's levels), and
-// [video] full_car_detail = on: full detail at every distance.
+// The car LOD by size on screen (at the chase camera's lens < 30 m, < 80 m, beyond; farther through a longer lens; at most
+// the model's levels), and CarLook::nearest: full detail at every distance.
 TEST(race_car_lod) {
-    CHECK(car_lod(5, 3) == 0);
-    CHECK(car_lod(29.9f, 3) == 0);
-    CHECK(car_lod(30, 3) == 1);
-    CHECK(car_lod(79.9f, 3) == 1);
-    CHECK(car_lod(80, 3) == 2);
-    CHECK(car_lod(500, 4) == 2);
-    CHECK(car_lod(500, 2) == 1);
-    CHECK(car_lod(500, 1) == 0);
-    CHECK(car_lod(500, 0) == 0);
-    for (float d : {0.0f, 30.0f, 80.0f, 2500.0f}) CHECK(car_lod(d, 3, true) == 0);
+    CHECK(car_lod(221, 220, 3) == 0);
+    CHECK(car_lod(220, 220, 3) == 1);
+    CHECK(car_lod(73, 220, 3) == 1);
+    CHECK(car_lod(72, 220, 3) == 2);
+    CHECK(car_lod(1, 220, 4) == 2);
+    CHECK(car_lod(1, 220, 2) == 1);
+    CHECK(car_lod(1, 220, 1) == 0);
+    CHECK(car_lod(1, 220, 0) == 0);
+    // At the chase camera's lens: 7.6 m and 22.9 m, the view's own car (half the limit) twice as far.
+    CHECK(car_lod(car_size(7.5f, 1), 220, 3) == 0);
+    CHECK(car_lod(car_size(7.6f, 1), 220, 3) == 1);
+    CHECK(car_lod(car_size(22.8f, 1), 220, 3) == 1);
+    CHECK(car_lod(car_size(23, 1), 220, 3) == 2);
+    CHECK(car_lod(car_size(15, 1), 110, 3) == 0);
+    CHECK(car_lod(car_size(45, 1), 110, 3) == 1);
+    // A trackside camera zoomed in on a far car; a car beside or behind the camera.
+    CHECK(car_lod(car_size(60, 8), 220, 3) == 0);
+    CHECK(car_lod(car_size(200, 1), 220, 3) == 2);
+    CHECK(car_lod(car_size(-5, 1), 220, 3) == 0);
+    // The course's limit (Env0 +0x54).
+    std::vector<u8> env(0xF40);
+    std::memcpy(env.data(), "Env0", 4);
+    CHECK(SunParams::from_env0(env).car_lod_size == 220);
+    const float strict = 440;
+    std::memcpy(env.data() + 0x54, &strict, 4);
+    CHECK(SunParams::from_env0(env).car_lod_size == 440);
+    const auto zoom = [](float z) {
+        return lens_zoom(render::perspective(ReplayDirector::zoom_fovy(1.7320508f * z), 16.0f / 9, 0.1f, 1000));
+    };
+    CHECK(std::fabs(zoom(1) - 1) < 1e-3f);
+    CHECK(std::fabs(zoom(8) - 8) < 1e-2f);
 }
 
 TEST(race_control_mapper) {
@@ -532,6 +599,18 @@ TEST(race_tyre_smoke_cull) {
     CHECK(!TyreSmoke::visible(v, 800.0f, 1.0f)); // beyond the far plane
     CHECK(TyreSmoke::visible(v, 3.0f, 3.4f));    // 1.732 x 3.4 = 5.9 < 6
     CHECK(!TyreSmoke::visible(v, 3.0f, 3.5f));   // 1.732 x 3.5 = 6.06: over two screen widths
+}
+
+// A view with fog thins the puffs by the fog's visibility at their depth; without it, or nearer than A, they are whole.
+TEST(race_tyre_smoke_fog) {
+    TyreSmoke::View v;
+    CHECK(TyreSmoke::fog_share(v, 1000.0f) == 1.0f);
+    v.fog_a = 50, v.fog_b = 0.2f;
+    CHECK(TyreSmoke::fog_share(v, 10.0f) == 1.0f && TyreSmoke::fog_share(v, 50.0f) == 1.0f);
+    CHECK(near(TyreSmoke::fog_share(v, 100.0f), 0.6f, 1e-5f));
+    CHECK(near(TyreSmoke::fog_share(v, 1e7f), 0.2f, 1e-3f));
+    v.fog_a = 0;
+    CHECK(near(TyreSmoke::fog_share(v, 1.0f), 0.2f, 1e-5f));
 }
 
 TEST(race_fixed_step) {
@@ -1590,6 +1669,32 @@ TEST(race_gt_grid_rule) {
     CHECK(sim::exact::shown_power(ee::F(304.2f), true) == 299); // 299.99898
 }
 
+TEST(shuffle_player_place_80_percent) {
+    CHECK(race::shuffle_player_place(20) == 16);
+    CHECK(race::shuffle_player_place(6) == 5);
+    CHECK(race::shuffle_player_place(3) == 2);
+    CHECK(race::shuffle_player_place(2) == 2);
+    CHECK(race::shuffle_player_place(1) == 1);
+}
+
+TEST(shuffle_grid_places_draw) {
+    GameRandom rng;
+    const std::vector<int> places = race::shuffle_grid_places(19, rng);
+    CHECK(places.size() == 19);
+    std::vector<int> sorted = places, want(19);
+    std::iota(want.begin(), want.end(), 0);
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(sorted == want); // every place exactly once
+    CHECK(race::shuffle_grid_places(0, rng).empty());
+    GameRandom a, b; // the same seed draws the same grid
+    CHECK(race::shuffle_grid_places(8, a) == race::shuffle_grid_places(8, b));
+    // One draw per attempt (FieldConfig::shuffle_seed): the same seed draws the same grid — the pre-race entry list's
+    // draw and the race start's — and the seed picks which draw.
+    CHECK(race::shuffle_grid_places(8, 0x1234u) == race::shuffle_grid_places(8, 0x1234u));
+    CHECK(race::shuffle_grid_places(8, 0x1234u) != race::shuffle_grid_places(8, 0x4321u));
+    CHECK(race::shuffle_grid_places(0, 0x1234u).empty());
+}
+
 // A judged licence run as GT3's licence display shows it, from the race flow's result words: a medal with its time; slower
 // than bronze (0 with the failed event) a finished run with no medal and its time (TIME EXPIRED with the time); out of the
 // course (-1) failed with no time (FAIL); a test with no judging times (0, no failed event) finished with its best.
@@ -2177,7 +2282,7 @@ TEST(race_record_v4_entries) {
         return std::search(b.begin(), b.end(), p, p + 8) - b.begin();
     };
     const auto first = start(ids[0]), second = start(ids[1]);
-    b.erase(b.end() - 9); // (version 7's made grid byte, before the final hash)
+    b.erase(b.end() - 10, b.end() - 8); // (version 7's made grid byte and version 10's section byte, before the final hash)
     b.erase(b.begin() + second + (second - first) - 1); // (each entry's last byte: whether it has overrides)
     b.erase(b.begin() + second - 1);
     const u32 v4 = 4;
