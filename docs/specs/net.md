@@ -512,8 +512,8 @@ game** it announces:
 - **The dialog**, drawn by the app over any screen, as the engine's: *Update available* ("GT4 Revisited x.y.z is
   available. You have a.b.c.") or *Update required to play online* ("Online play needs GT4 Revisited x.y.z or newer. You
   have a.b.c. Offline play is not affected."); *Download update* (this platform's package: `gt4r-macos-arm64.zip`,
-  `gt4r-windows-x64.zip`, `gt4r-linux-x86_64.tar.gz`, `gt4r-android.apk` in place of the page's `{asset}`; the VR builds
-  have none and open the release page), *Later*, *Release notes*. At
+  `gt4r-windows-x64.zip`, `gt4r-linux-x86_64.tar.gz`, `gt4r-android.apk` in place of the page's `{asset}`; the VR builds their own:
+  `gt4r-windows-x64-vr.zip`, `gt4r-quest.apk`, `gt4r-linux-arm64-vr.AppImage`), *Later*, *Release notes*. At
   startup it shows once per release over the home screen or the game's title (Arcade's `TopRoot`); Later remembers the
   release.
 - **Enforcement**: every request of our online session to the relay carries the same game tag (`net::name_the_game`: the
@@ -547,6 +547,21 @@ relay server). Either way it joins through the friend's relay server; the player
 race, the game's other menus) the Join waits until one of those is up. When the game is not running, Discord starts it
 through the URL scheme `discord-<application id>`: registered for the user when the status starts (Windows: the user's
 registry classes; Linux: a `.desktop` handler), declared in the macOS bundle's `Info.plist`.
+
+Join links (the engine's `net/join_link.*`; its docs/dev/ONLINE.md "Join links"): `gt4r://join/ABCD-2345` opens the game
+joining that session, as `--join` does, through the player's own relay server (`?server=<host:port>`: through that one
+for this session only). `main.cpp` sets the scheme and the local port (`net::set_join_link_config({"gt4r", 47628})`)
+before anything reads the command line. On a desktop run (not scripted) `Presence::startup` registers the scheme for the
+user (Windows: the user's registry classes, running the game with the link as its argument; Linux: `gt4r-join.desktop`,
+made the handler with `xdg-mime`; macOS: the bundle's `Info.plist`) whether or not the status is on, and listens on
+127.0.0.1:47628. A copy started with a link offers it there first and ends when the running copy takes it, so a link
+never starts a second copy; macOS gives the running copy the link itself (an `SDL_EVENT_DROP_FILE` the app passes on).
+Android opens the link in the game's activity (an intent filter on `GT4Activity`), which keeps it for `Presence::frame`
+to fetch.
+The running copy opens it as a Join from Discord: from the home screen or the game's title, or in the lobby, asking
+first when it is in another session or when the link's server is not the player's own (`LaunchSession::link`; the
+engine's lobby names the server). Discord's link buttons open only `https://` addresses, so a bot links to a web page
+that forwards to the game's link.
 
 ### Scripted races
 
