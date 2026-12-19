@@ -25,14 +25,20 @@
 #include <SDL3/SDL.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace gt3r::render {
+
+struct CinemaPipelines;
 
 enum class BlendMode : u8 {
     Opaque,
@@ -98,6 +104,8 @@ struct PipelineKey {
     bool depth_bias = false;
     // The colour target is GpuContext::accum_format() (View3D's accumulation pass).
     bool accum = false;
+    // The color target is kHdrFormat (RGBA16F, linear, past 1.0): View3D's HDR scene targets.
+    bool hdr = false;
     // Half of each pixel's samples (DrawItem::half_samples): model.frag's HALF_SAMPLES variant.
     bool half_samples = false;
     // With depth_only: an item's depth pre-pass (DrawItem::depth_prepass), through no_color.frag
@@ -106,6 +114,7 @@ struct PipelineKey {
     // The frame alpha's full-0x80 bit (1) in the stencil (scene::kFrameAlpha, GpuContext::stencil()): 0 untouched,
     // 1 cleared where the draw passes, 2 set, 3 drawn only where clear (GS TEST.DATE with DATM 0) and set there.
     // (View3D sets the reference: 1, or with `cover` 2 or 3, so that one write sets both bits.)
+    // 6: drawn only where bit 0 is set, stencil untouched (WetRoad's masked composite quad).
     u8 stencil = 0;
     // The frame alpha set over the whole viewport (View3D, before the first scene::kFrameAlpha pass): the depth
     // test always passes, nothing else is written.
@@ -117,8 +126,47 @@ struct PipelineKey {
     // The alpha alone, the glass's coverage again after the frame alpha's passes (View3D, in a picture over a
     // transparent clear): 1 set to 0, 2 the source alpha laid over it (As + Ad x (1 - As)).
     u8 cover_alpha = 0;
+    // Off-screen particles (DrawOptions::offscreen_particles), one sample with a depth target: 1 the scene's depth alone
+    // (no colour target), 2 the particles' colour (from black), 3 their transmittance (from white: the colour times
+    // 1 - the source alpha; additive draws are left out); 4 a full-screen quad multiplying the target by its colour
+    // (with resample, the view's own sample count: the composite's transmittance); 5 a general 1-sample pass with a
+    // depth target in a multisampled view (the reflection cube's faces, View3D::draw_to's one_sample pictures): every
+    // other field as in the view's own pass, the stencil included, but no half_samples.
+    u8 offscreen = 0;
+    // With plain: the primitive cannot discard (no alpha test, no fade, inside the guard band and far plane). Uses
+    // model.frag's NO_DISCARD variant so tile GPUs keep hardware Early-Z and LRZ depth updates on.
+    bool no_discard = false;
+    // The post pass (View3D::encode_post): model.frag's POST variant (gt3_grade only).
+    bool post = false;
+    // A car reflection pass (params.w == 3, non-HDR, non-fade, GT3 fog): model.frag's ENV_REFL variant.
+    bool env_refl = false;
+    // With plain: the hot path without uv_region, fade, sheen, tint, forced alpha, 5-bit quantization or HDR:
+    // model.frag's FAST variant (1 sampler, 48-byte FastFragmentUniforms).
+    bool fast_plain = false;
+    // With plain + fast_plain: same lean fast path with region_uv (FAST + FAST_UVR, 64-byte UBO).
+    bool fast_uvr = false;
+    // Constant alpha 0 write (WetRoad's frame-alpha clear quad): alpha_zero_frag (0 samplers, 0 UBOs).
+    bool alpha_zero = false;
+    // Alpha-to-coverage (DrawItem::alpha_coverage, with MSAA): the fragment's alpha, from model.frag's coverage_alpha
+    // (params.x past 4), the share of the pixel's samples it covers.
+    bool alpha_coverage = false;
     auto operator<=>(const PipelineKey&) const = default;
+    u64 pack() const {
+        return (u64(blend) & 7ull) | ((u64(cull) & 3ull) << 3) | (u64(depth_write) << 5) | (u64(lines) << 6) |
+               (u64(coverage) << 7) | (u64(transmission) << 8) | ((u64(alpha) & 3ull) << 9) | (u64(single) << 11) |
+               (u64(clipped) << 12) | (u64(spin_copy) << 13) | (u64(spin_mask) << 14) | (u64(fx) << 15) |
+               (u64(resample) << 16) | (u64(plain) << 17) | (u64(gs_filter) << 18) | (u64(depth_only) << 19) |
+               (u64(depth_reset) << 20) | (u64(depth_bias) << 21) | (u64(accum) << 22) | (u64(hdr) << 23) |
+               (u64(half_samples) << 24) | (u64(prepass) << 25) | ((u64(stencil) & 7ull) << 26) |
+               (u64(alpha_fill) << 29) | (u64(cover) << 30) | ((u64(cover_alpha) & 3ull) << 31) |
+               ((u64(offscreen) & 7ull) << 33) | (u64(no_discard) << 36) | (u64(post) << 37) |
+               (u64(env_refl) << 38) | (u64(fast_plain) << 39) | (u64(fast_uvr) << 40) | (u64(alpha_zero) << 41) |
+               (u64(alpha_coverage) << 42);
+    }
 };
+// pack() keeps every field, in the values each takes (blend up to 5, stencil up to 6, cull, alpha and cover_alpha up to
+// 2, offscreen up to 5): one added to the key needs its bits there too.
+static_assert(sizeof(PipelineKey) == 34, "PipelineKey has a new field: give it bits in pack()");
 
 struct GpuOptions {
     int msaa = 4;       // 1, 2, 4 or 8; clamped to what the device supports
@@ -127,6 +175,9 @@ struct GpuOptions {
     float render_scale = 1.0f; // 3D resolution relative to the display (0.5..4); the UI stays native
     int anisotropy = 4;        // anisotropic texture filtering: 1 (off), 2, 4, 8 or 16
     bool texture_compression = false; // GPU block-compress >= 512x512 static model textures ([video] texture_compression)
+    // Solid scenery drawn grouped by model, pipeline and texture ([video] scenery_sort, View3D::encode); unset: on for
+    // phones and tablets.
+    std::optional<bool> scenery_sort;
     bool gles = false;         // OpenGL ES first, SDL_GPU after ([video] gpu = gles; GT3R_GLES builds)
     bool angle = true;         // Windows: OpenGL ES through ANGLE when bundled (off: gpu = gles_driver)
     // VR builds (GT3R_XR): create the device through the headset's OpenXR runtime when there is
@@ -137,7 +188,8 @@ struct GpuOptions {
     // build's SDL: android/sdl-pipeline-cache.patch; other builds' SDL ignores it). Empty: none.
     std::string pipeline_cache;
     // A depth buffer with a stencil, for the car passes on the frame alpha (scene::kFrameAlpha:
-    // their destination-alpha test). Not on OpenGL ES.
+    // their destination-alpha test). Not on OpenGL ES. Asked for only while the cars' reflections
+    // are per pixel (render/car_reflections.h): D24S8 or D32S8 costs more than depth alone.
     bool stencil = false;
 };
 
@@ -157,6 +209,23 @@ struct ShaderCode {
             ::gt3r::render::shaders::n##_gles_blocks, ::gt3r::render::shaders::n##_gles_samplers                 \
     }
 
+// A texture made ready for the GPU off its thread (prepare_texture): whether it is block-compressed and its mip levels, so
+// that GpuContext::acquire_prepared only creates the texture and copies them in.
+struct PreparedTexture {
+    u32 width = 0, height = 0;
+    std::array<u64, 2> hash{};                // texel_hash of the width x height texels
+    BlockFormat made_for = BlockFormat::None; // the Uploader's block format they were made for
+    bool compressed = false;                  // `blocks`: every level's; otherwise `texels`: levels 1 .. (level 0: the picture's own)
+    u8 coverage_ref = 0;                      // scene::Texture::coverage_ref: its levels coverage-preserving
+    std::vector<std::vector<u8>> blocks;
+    std::vector<std::vector<u32>> texels;
+};
+// What acquire_texture works out for a new texture, on any thread: `rgba` the width x height texels, `compressed` the
+// Uploader's block format (GpuContext::compressed_format()), `compress` acquire_texture's, `coverage_ref`
+// scene::Texture::coverage_ref (0: plain mipmaps).
+PreparedTexture prepare_texture(BlockFormat compressed, u32 width, u32 height, const u32* rgba, const std::array<u64, 2>& hash,
+                                bool compress, u8 coverage_ref = 0);
+
 class GpuContext {
 public:
     // Creates the device, claims the window and creates the 2D renderer on it.
@@ -175,22 +244,50 @@ public:
     const char* driver_name() const { return SDL_GetGPUDeviceDriver(device_); }
     // The OpenGL ES device (gpu_gles.h) rather than SDL_GPU's.
     bool gles() const { return gles_; }
+    // The GPU and its driver, as the log's "3D renderer" line names them (the device test's results are kept for it).
+    const std::string& device_text() const { return device_text_; }
 
     // Offscreen 3D formats.
     static constexpr SDL_GPUTextureFormat kColorFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     SDL_GPUTextureFormat depth_format() const { return depth_format_; }
     // The depth buffer has a stencil (GpuOptions::stencil, where the device has such a format).
     bool stencil() const { return stencil_; }
+    // The device has a depth format with a stencil, which a context asking for one gets (not on OpenGL ES).
+    bool stencil_supported() const { return stencil_supported_; }
     // Photo mode's running mean of pictures (View3D, DrawOptions::accumulate): half floats where
     // the device renders to and blends them, else the colour format (the mean then rounds to 8
     // bits at every picture).
     SDL_GPUTextureFormat accum_format() const { return accum_format_; }
+    static constexpr SDL_GPUTextureFormat kHdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    bool hdr_supported() const;
+    // Fused post-grade fragment shader for SDL_GPURenderState (View3D::present).
+    SDL_GPUShader* present_grade_shader() const { return fs_present_grade_; }
+    // The optional lighting, post-processing and spray passes (render/cinema_pass.h) can run: a device that takes
+    // SPIR-V (Vulkan) or MSL (Metal) shaders, not OpenGL ES.
+    bool cinema_supported() const;
+    // Starts building those passes' shaders and pipelines on a background thread, once (later calls do
+    // nothing): when a setting that uses them is on at startup or is switched on, so they are ready
+    // before a race needs them. cinema_pipelines(): null until they are built (and when they cannot be).
+    void prepare_cinema();
+    const CinemaPipelines* cinema_pipelines() const {
+        return cinema_ready_.load(std::memory_order_acquire) ? cinema_.get() : nullptr;
+    }
+    bool cinema_ready() const { return cinema_pipelines() != nullptr; }
+    // Ray tracing chosen ([video] ray_tracing with Full lighting): the models loaded while it is on keep the triangles
+    // their ray tracing trees are built from (GpuModel::rt_blas); with it off they keep none. Set by the game before it
+    // loads a race's models.
+    void set_ray_tracing(bool on) { ray_tracing_ = on; }
+    bool ray_tracing() const { return ray_tracing_; }
     // Block-compressed textures for large opaque pictures ([video] texture_compression). The format is the first of BC7,
     // ASTC 4x4 and BC3 the device offers and draws right: each is tried with a picture of known texels
     // (check_block_format) the first time the setting is on. Not supported: none left.
     bool texture_compression_supported() const { return hw_compressed_format_ != BlockFormat::None; }
     bool texture_compression() const { return texture_compression_ && hw_compressed_format_ != BlockFormat::None; }
     void set_texture_compression(bool on);
+    // [video] scenery_sort: the color pass draws a run of solid scenery grouped (its surfaces without cutouts first,
+    // then by model, pipeline and texture) instead of in the model's order. Taken from the next frame.
+    bool scenery_sort() const { return scenery_sort_; }
+    void set_scenery_sort(bool on) { scenery_sort_ = on; }
     BlockFormat compressed_format() const { return texture_compression_ ? hw_compressed_format_ : BlockFormat::None; }
     SDL_GPUSampleCount sample_count() const { return samples_; }
     // The SPIN_COPIES shader variants were created (PipelineKey::spin_copy).
@@ -201,8 +298,11 @@ public:
     // The MSAA levels the GPU draws the 3D pass with (1 = off), lowest first.
     std::vector<int> msaa_levels() const;
     // Changes the MSAA level (the nearest the GPU offers: a missing 2x is 4x, others round down);
-    // drops cached pipelines.
+    // drops cached pipelines, unless keep_msaa_pipelines is on.
     void set_msaa(int samples);
+    // The device test (render/device_test.h) switches the MSAA level between samples: each level's pipelines are kept
+    // aside while another is in use, so going back to a level builds nothing again.
+    void keep_msaa_pipelines(bool on) { keep_msaa_pipelines_ = on; }
     // Anisotropic filtering of mipmapped textures: 1 (off), 2, 4, 8 or 16 (1 when the GPU has
     // none). set_anisotropy recreates the samplers.
     bool anisotropy_supported() const { return anisotropy_; }
@@ -226,6 +326,7 @@ public:
     SDL_GPUShader* create_shader(const ShaderCode& code, bool vertex, Uint32 samplers, Uint32 uniform_buffers);
 
     SDL_GPUGraphicsPipeline* pipeline(const PipelineKey& key);
+    u64 pipeline_generation() const { return pipelines_gen_.load(std::memory_order_acquire); }
     // Creates the pipelines races and menus draw with on a background thread, ahead of their
     // first use: one takes ~65 ms on a Galaxy A15 (Mali), a stutter the first time each blend /
     // cull / write combination appears in a session. Not on OpenGL ES (its objects belong to
@@ -242,9 +343,14 @@ public:
     // race: 3,674 uploads, 839 distinct), and the Galaxy A15's Mali driver spends ~185 KB of
     // memory on every texture object besides its texels. New ones upload with `up`.
     // `hash` (when known): texel_hash of the width x height texels.
+    // `coverage_ref`: scene::Texture::coverage_ref (0: plain mipmaps).
     SDL_GPUTexture* acquire_texture(Uploader& up, u32 width, u32 height, const u32* rgba,
                                     const std::array<u64, 2>* hash = nullptr, bool compress = false,
-                                    bool* out_compressed = nullptr);
+                                    bool* out_compressed = nullptr, u8 coverage_ref = 0);
+    // acquire_texture of a texture prepare_texture made (`rgba`: its texels; `compress`: as made with). One made for another
+    // block format than `up`'s is made here as acquire_texture makes it.
+    SDL_GPUTexture* acquire_prepared(Uploader& up, const PreparedTexture& prepared, const u32* rgba, bool compress,
+                                     bool* out_compressed = nullptr);
     // Drops a hold from acquire_texture; other textures are released outright.
     void release_texture(SDL_GPUTexture* texture);
     // Before rewriting a texture's texels: takes it out of the sharing when the caller is its
@@ -252,8 +358,34 @@ public:
     // False when others hold it too: the caller needs a texture of its own.
     bool take_texture(SDL_GPUTexture* texture);
 
-    // After each presented frame: SDL has recycled the finished GPU work (see PendingGpuWork).
+    // After each presented frame: SDL has recycled the finished GPU work (see PendingGpuWork). With time_frames on, a
+    // fence follows the frame's work.
     void frame_presented();
+    // The frames presented so far: the last one's serial.
+    u64 frame_serial() const { return frame_serial_; }
+
+    // GPU frame times without waiting for the GPU (the device test, render/device_test_run.h): the frames overlap as in
+    // the game, the CPU working on the next while the GPU draws the ones before. A fence follows each presented frame's
+    // work; a thread notes when each signals. A frame's GPU time runs from when the GPU could start it (the frame before
+    // finished, or the frame's first submission when the GPU was idle by then) to its fence. Needs SDL_GPU's fences:
+    // not OpenGL ES (frame_timing_supported).
+    bool frame_timing_supported() const { return device_ && !gles_; }
+    void time_frames(bool on);
+    bool timing_frames() const { return timing_; }
+    struct GpuFrameTime {
+        u64 serial = 0; // frame_serial() as it was presented
+        double ms = 0;
+    };
+    // The frames the GPU finished since the last call, in order.
+    std::vector<GpuFrameTime> gpu_frame_times();
+    // A frame's GPU work submitted (View3D, the gamma pass): the first one of a frame marks when its GPU work can start.
+    void note_submit() {
+        if (timing_ && !frame_first_submit_ns_) frame_first_submit_ns_ = SDL_GetTicksNS();
+    }
+    // Frames whose optional passes traced rays (CinemaPass; its trees built): the device test's ray tracing trial waits
+    // for one.
+    u64 ray_traced_frames() const { return ray_traced_frames_; }
+    void note_ray_traced() { ++ray_traced_frames_; }
 
 private:
     GpuContext() = default;
@@ -261,14 +393,26 @@ private:
     enum class Stage : u8 {
         Vertex,
         ClippedVertex,
+        FastVertex,
+        DepthVertex,
         Fragment,
         PlainFragment,
+        OpaqueFragment,
+        FastPlainFragment,
+        FastOpaqueFragment,
+        FastUvrFragment,
+        FastUvrOpaqueFragment,
+        PostFragment,
+        EnvReflFragment,
         FilterFragment,
         ResampleFragment,
         FxFragment,
         CopyVertex,
         CopyFragment,
         NoColorFragment,
+        AlphaFillFragment,
+        AlphaZeroFragment,
+        PresentGradeFragment,
         HalfFragment
     };
     SDL_GPUShader* make_shader(Stage stage);
@@ -288,6 +432,7 @@ private:
 
     SDL_GPUDevice* device_ = nullptr;
     bool gles_ = false;
+    bool ray_tracing_ = false;
     bool anisotropy_ = true; // the device was created with anisotropic filtering
     int aniso_level_ = 4;    // the samplers' anisotropy (when anisotropy_)
     int aniso_max_ = 16;     // the device's limit (SDL_GPU: 16 wherever it has anisotropy)
@@ -300,33 +445,68 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     SDL_GPUShader* vs_ = nullptr;
     SDL_GPUShader* vs_clipped_ = nullptr;
+    SDL_GPUShader* vs_fast_ = nullptr;            // model.vert with FAST_VERT (no v_normal / v_world)
+    SDL_GPUShader* vs_depth_ = nullptr;           // model.vert with DEPTH_ONLY (gl_Position only, 0 varyings)
     SDL_GPUShader* fs_ = nullptr;
-    SDL_GPUShader* fs_plain_ = nullptr;    // model.frag's PLAIN variant (PipelineKey::plain)
-    SDL_GPUShader* fs_filter_ = nullptr;   // ... with GS_FILTER (PipelineKey::gs_filter)
-    SDL_GPUShader* fs_resample_ = nullptr; // model.frag's RESAMPLE variant (PipelineKey::resample)
-    SDL_GPUShader* fs_fx_ = nullptr;       // model.frag's FX variant (PipelineKey::fx)
-    SDL_GPUShader* fs_no_color_ = nullptr; // PipelineKey::depth_reset
+    SDL_GPUShader* fs_plain_ = nullptr;       // model.frag's PLAIN variant (PipelineKey::plain)
+    SDL_GPUShader* fs_opaque_ = nullptr;      // ... with NO_DISCARD (PipelineKey::no_discard: Early-Z / LRZ)
+    SDL_GPUShader* fs_fast_plain_ = nullptr;      // ... with FAST (PipelineKey::fast_plain)
+    SDL_GPUShader* fs_fast_opaque_ = nullptr;     // ... with FAST and NO_DISCARD
+    SDL_GPUShader* fs_fast_uvr_ = nullptr;        // ... with FAST and FAST_UVR (PipelineKey::fast_uvr)
+    SDL_GPUShader* fs_fast_uvr_opaque_ = nullptr; // ... with FAST, FAST_UVR and NO_DISCARD
+    SDL_GPUShader* fs_post_ = nullptr;            // model.frag's POST variant (PipelineKey::post)
+    SDL_GPUShader* fs_env_ = nullptr;             // model.frag's ENV_REFL variant (PipelineKey::env_refl)
+    SDL_GPUShader* fs_filter_ = nullptr;          // ... with GS_FILTER (PipelineKey::gs_filter)
+    SDL_GPUShader* fs_resample_ = nullptr;        // model.frag's RESAMPLE variant (PipelineKey::resample)
+    SDL_GPUShader* fs_fx_ = nullptr;              // model.frag's FX variant (PipelineKey::fx)
+    SDL_GPUShader* fs_no_color_ = nullptr;        // PipelineKey::depth_reset / prepass / opaque depth_only
+    SDL_GPUShader* fs_alpha_fill_ = nullptr;      // PipelineKey::alpha_fill (alpha 1 only)
+    SDL_GPUShader* fs_alpha_zero_ = nullptr;      // PipelineKey::alpha_zero (alpha 0 only)
+    SDL_GPUShader* fs_present_grade_ = nullptr;   // fused post_grade shader for SDL_GPURenderState
     // model.vert's and model.frag's SPIN_COPIES variants (null: spin_turn items drawn plain)
     SDL_GPUShader *vs_copy_ = nullptr, *fs_copy_ = nullptr;
     SDL_GPUShader* fs_half_ = nullptr; // model.frag's HALF_SAMPLES variant (PipelineKey::half_samples)
     SDL_GPUSampler* samplers_[8] = {};
     SDL_GPUTexture* white_ = nullptr;
     SDL_GPUTextureFormat depth_format_ = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    bool stencil_ = false;
+    bool stencil_ = false, stencil_supported_ = false;
     SDL_GPUTextureFormat accum_format_ = kColorFormat;
     BlockFormat hw_compressed_format_ = BlockFormat::None;
     bool texture_compression_ = false, compression_checked_ = false;
+    bool scenery_sort_ = false;
     SDL_GPUSampleCount samples_ = SDL_GPU_SAMPLECOUNT_1;
     bool msaa_supported(SDL_GPUSampleCount c) const; // both the color and the depth target
-    std::map<PipelineKey, SDL_GPUGraphicsPipeline*> pipelines_;
+    std::unordered_map<u64, SDL_GPUGraphicsPipeline*> pipelines_;
+    bool keep_msaa_pipelines_ = false;
+    u64 frame_serial_ = 0, frame_first_submit_ns_ = 0, ray_traced_frames_ = 0;
+    // time_frames: the fences waited on by timing_thread_, and the frames it timed.
+    struct FrameFence {
+        u64 serial = 0, start_ns = 0, done_ns = 0;
+        SDL_GPUFence* fence = nullptr;
+    };
+    bool timing_ = false;
+    std::thread timing_thread_;
+    std::mutex timing_mutex_;
+    std::condition_variable timing_wake_;
+    std::deque<FrameFence> timing_waiting_, timing_done_;
+    bool timing_stop_ = false;
+    u64 timing_last_done_ns_ = 0; // (the thread's: the frame before's fence)
+    std::string device_text_;
+    std::unordered_map<int, std::unordered_map<u64, SDL_GPUGraphicsPipeline*>> msaa_pipelines_; // by SDL_GPUSampleCount
     std::mutex pipelines_mutex_; // pipelines_ (warm_pipelines' thread adds to it)
+    std::atomic<u64> pipelines_gen_{1};
     std::thread warm_thread_;
     std::atomic<bool> warm_stop_{false};
     bool warm_ = false; // warm_pipelines was asked for (again after an MSAA change)
+    std::unique_ptr<CinemaPipelines> cinema_; // prepare_cinema's, built by cinema_thread_
+    std::thread cinema_thread_;
+    std::atomic<bool> cinema_ready_{false}, cinema_stop_{false};
+    void stop_cinema(); // waits for cinema_thread_ (stopping it) and releases cinema_
     struct TextureKey {
         u32 width, height;
         u64 hash[2]; // two independent 64-bit hashes of the texels
         bool compressed = false;
+        u8 coverage_ref = 0; // (the same texels with coverage-preserving levels are another texture)
         auto operator<=>(const TextureKey&) const = default;
     };
     struct SharedTexture {
@@ -385,17 +565,26 @@ public:
     // native textures bit-exact uncompressed RGBA8 while compressing 512px-4K mod/HD textures).
     static constexpr u32 kMinCompressDim = 512;
     // A picture whose texels are all opaque (opaque_texels) is the caller's to see to: GpuContext::acquire_texture.
-    bool will_compress(u32 width, u32 height, bool mipmaps, bool compress) const {
-        return compress && compressed_ != BlockFormat::None && mipmaps && width >= kMinCompressDim &&
-               height >= kMinCompressDim && (width & 3u) == 0 && (height & 3u) == 0;
+    bool will_compress(u32 width, u32 height, bool mipmaps, bool compress) const { return compresses(compressed_, width, height, mipmaps, compress); }
+    // The same for an Uploader of block format `format`.
+    static bool compresses(BlockFormat format, u32 width, u32 height, bool mipmaps, bool compress) {
+        return compress && format != BlockFormat::None && mipmaps && width >= kMinCompressDim && height >= kMinCompressDim &&
+               (width & 3u) == 0 && (height & 3u) == 0;
     }
+    BlockFormat block_format() const { return compressed_; }
+    // The bytes staged for the next submit().
+    size_t staged_bytes() const { return staging_.size(); }
+    // A mipmapped texture of the levels prepare_texture made (`rgba`: the picture's texels, level 0 of one not compressed).
+    SDL_GPUTexture* texture_prepared(const PreparedTexture& prepared, const u32* rgba, bool* compressed = nullptr);
     SDL_GPUBuffer* buffer(SDL_GPUBufferUsageFlags usage, const void* data, u32 size);
     // `compress`: in the Uploader's block format, uncompressed where the device cannot make that one; `compressed` tells.
+    // `coverage_ref`: scene::Texture::coverage_ref (0: plain mipmaps).
     SDL_GPUTexture* texture_rgba(u32 width, u32 height, const u32* rgba, bool mipmaps, bool compress = false,
-                                 bool* compressed = nullptr);
+                                 bool* compressed = nullptr, u8 coverage_ref = 0);
     // New texels for a texture made by texture_rgba (same size and mipmaps). cycle: frames
     // still drawing keep the old texels.
-    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle);
+    void update_rgba(SDL_GPUTexture* texture, u32 width, u32 height, const u32* rgba, bool mipmaps, bool cycle,
+                     u8 coverage_ref = 0);
     bool submit();
 
 private:

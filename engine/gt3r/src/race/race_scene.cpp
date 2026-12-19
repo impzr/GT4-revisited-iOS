@@ -108,7 +108,7 @@ bool same_drawing(const scene::Model& a, const scene::Model& b) {
     for (size_t i = 0; i < a.textures.size(); ++i) {
         const scene::Texture &s = a.textures[i], &t = b.textures[i];
         if (s.width != t.width || s.height != t.height || s.clamp_u != t.clamp_u || s.clamp_v != t.clamp_v ||
-            s.no_mips != t.no_mips || s.nearest != t.nearest || s.rgba != t.rgba)
+            s.no_mips != t.no_mips || s.nearest != t.nearest || s.coverage_ref != t.coverage_ref || s.rgba != t.rgba)
             return false;
     }
     return true;
@@ -411,6 +411,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
     opt.cache = &cache;
     opt.body_mod = body_mod;
     opt.generate_mod_lods = build.generate_mod_lods;
+    opt.frame_alpha_reflection = build.frame_alpha_reflection;
     opt.wheel_override = wheel_file;
     opt.showroom_car = showroom_car;
     opt.showroom_wheel = showroom_wheel;
@@ -713,8 +714,8 @@ size_t CarVisual::triangles(int lod, int copies) const {
     return n;
 }
 
-void CarVisual::add_items(std::vector<render::DrawItem>& items, const sim::VehicleState& s,
-                          const sim::VehicleSetup& setup, const render::Vec3& eye, const CarLook& look) const {
+size_t CarVisual::add_items(std::vector<render::DrawItem>& items, const sim::VehicleState& s,
+                            const sim::VehicleSetup& setup, const render::Vec3& eye, const CarLook& look) const {
     const int lod = look.nearest ? 0 : level(s, eye, look);
     if (shadow_params_.enabled && (shadow_[0] || shadow_[1])) {
         // Ground frame: the plane through the four wheel contacts, the car's heading.
@@ -757,16 +758,18 @@ void CarVisual::add_items(std::vector<render::DrawItem>& items, const sim::Vehic
                 it.far_whole = true;
                 items.push_back(it);
             };
-            for (int k = 0; shadow_[0] && k < look.lamp_shadows && k < 4; ++k)
+            for (int k = 0; shadow_[0] && look.cast_shadow && k < look.lamp_shadows && k < 4; ++k)
                 if (look.lamp_alpha[k] > 0.01f)
                     shadow(shadow_[0].get(), bias * g * shear(look.lamp_shear[k]), look.lamp_alpha[k]);
-            if (shadow_[0] && look.lamp_shadows == 0 && look.shadow * shadow_params_.brightness > 0.01f)
+            if (shadow_[0] && look.cast_shadow && look.lamp_shadows == 0 && look.shadow * shadow_params_.brightness > 0.01f)
                 shadow(shadow_[0].get(), bias * g * sh, look.shadow * shadow_params_.brightness); // > 1: blend clamps
-            if (shadow_[2]) shadow(shadow_[2].get(), bias * g * flat, 1);
-            if (shadow_[1]) shadow(shadow_[1].get(), bias * g * flat, 1);
+            if (shadow_[2] && look.headlamp_pool) shadow(shadow_[2].get(), bias * g * flat, 1);
+            if (shadow_[1]) shadow(shadow_[1].get(), bias * g * flat, look.cast_shadow ? 1.0f : 0.85f);
         }
     }
+    const size_t body = items.size();
     add_body_items(items, s, setup, look, {}, lod, true);
+    return body;
 }
 
 bool CarVisual::road_mirror(const sim::VehicleState& s, render::Mat4& out) {

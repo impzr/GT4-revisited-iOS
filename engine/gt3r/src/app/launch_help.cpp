@@ -28,6 +28,14 @@ const char kOptions[] = R"(Usage: gt3r [disc.iso|disc.chd] [options]
   gt3r://join/<code>     the same, as a link (?server=<relay> joins through that relay server)
   --browse <vol path>    open the asset browser on a file in GT3.VOL
   --shot <out.png>       save frame 30 (GT3R_SHOT_FRAME) as a PNG and quit
+  --benchmark <replay>   deterministic replay benchmark; needs --benchmark-out <file>
+  --benchmark-out <file> benchmark result JSON path (input is locked during the run)
+  --benchmark-warmup <n> playback frames excluded first (default 120)
+  --benchmark-timeout <s> seconds before an unfinished benchmark ends as invalid (default 1800; 0: none)
+  --benchmark-settings <canonical|inherit>
+                         benchmark workload settings (default canonical)
+  --benchmark-music <fixed|off|inherit>
+                         benchmark replay music (default fixed disc song)
   --visible              show the window in a scripted run (--shot, the GT3R_* scripts)
   --headless             no window, sound or input from the player, in any run
   --pace <n>|display|off windowless runs: n frames a second (default 60), the display's rate, or unpaced
@@ -80,6 +88,8 @@ Testing variables (in the environment, or --env NAME=value):
   GT3R_EXACT_DEBUG=1           log every car of the exact race core every 2 s
   GT3R_ORIGINAL_RES=1          the 3D scene at 640x448 in a 4:3 frame
   GT3R_NO_ENV=1                no car reflections
+  GT3R_DEVICE_TEST=1           the device test starts with the game (Settings -> Display -> Performance benchmark)
+  GT3R_DEVICE_TEST_TARGET=<ms> the device test aims for this frame time, to try its whole search
   GT3R_NO_COURSE_FOG=1         the old placeholder fog
   GT3R_DEMO_SIGN=<s>           steering sign of the disc's demo inputs (default -1)
 
@@ -117,6 +127,7 @@ Testing variables (in the environment, or --env NAME=value):
 
  Rendering and timing (docs/dev/RENDERING.md, docs/dev/VR.md)
   GT3R_HITCH=<ms>              log every frame longer than this, with its parts
+  GT3R_PROFILE=1               log the hierarchical frame profiler's report on exit
   GT3R_CRASH_TEST=<kind>       close at startup as a bug would (throw, segv, abort): the log's last line
   GT3R_DYN_CYCLE=<s>           sweep the dynamic resolution every s seconds
   GT3R_DIRECT=1                macOS: let fullscreen go direct-to-display

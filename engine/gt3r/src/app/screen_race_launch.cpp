@@ -53,6 +53,8 @@ DebugPreset read_preset() {
         else if (k == "ghost") p.ghost = v != "0";
         else if (k == "music") p.music = v != "0";
         else if (k == "replay") p.replay = v;
+        else if (k == "scrub") p.scrub = v;
+        else if (k == "export") p.export_video = v != "0";
         else if (k == "event") p.event = v;
         else if (k == "p2") p.two_player = v != "0";
         else if (k == "quick") p.quick = v != "0";
@@ -80,6 +82,7 @@ DebugPreset read_preset() {
         else if (k == "oyaw") p.oyaw = float(std::atof(v.c_str()));
         else if (k == "opitch") p.opitch = float(std::atof(v.c_str()));
         else if (k == "odist") p.odist = float(std::atof(v.c_str()));
+        else if (k == "section") p.section = v != "0";
     }
     return p;
 }

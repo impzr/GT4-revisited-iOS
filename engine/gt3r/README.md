@@ -130,7 +130,9 @@ certificate, so the first launch needs one extra step:
   to Applications. On the first launch macOS says it cannot verify the app;
   open **System Settings → Privacy & Security**, scroll down and choose
   **Open Anyway** next to GT3 Revisited. Later launches open normally.
-- **Linux** (x86_64): extract the archive and run `gt3r`. 3D needs a Vulkan
+- **Linux** (x86_64): extract `gt3r-linux-x86_64.tar.gz` and run `bin/gt3r`, or
+  download `gt3r-x86_64.AppImage`, make it executable (Properties → Permissions,
+  or `chmod +x`) and open it. 3D needs a Vulkan
   driver (Mesa's `mesa-vulkan-drivers` on AMD / Intel, or your GPU vendor's),
   or on older GPUs without Vulkan, OpenGL ES 3.0 (Mesa, or NVIDIA's legacy
   drivers).
@@ -168,6 +170,7 @@ Direct links to the newest release, always the same:
 [gt3r-windows-x64.zip](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-windows-x64.zip),
 [gt3r-macos-arm64.zip](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-macos-arm64.zip),
 [gt3r-linux-x86_64.tar.gz](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-linux-x86_64.tar.gz),
+[gt3r-x86_64.AppImage](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-x86_64.AppImage),
 [gt3r-android.apk](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-android.apk),
 [gt3r-quest.apk](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-quest.apk),
 [gt3r-windows-x64-vr.zip](https://github.com/matt-pulsipher/GT3-revisited/releases/latest/download/gt3r-windows-x64-vr.zip),
@@ -311,6 +314,7 @@ are only there:
 | `[video] car_detail` | `original` / `high` / `full` | the cars' models in races: `original` GT3's, distant cars switching to simpler models; `high` more cars keep their full detail while your device holds 60 fps; `full` every car in full detail at any distance. Default `full`, `high` for phones and tablets (an earlier `full_car_detail = on` reads as `full`, `off` as `original`) |
 | `[video] generate_mod_lods` | `on` / `off` | with `car_detail` at `original` or `high`: simpler far models made as a race loads for mod cars of more than 20,000 triangles that bring none of their own; default `off` |
 | `[video] showroom_wheels` | `on` / `off` | close cars in races get the car menus' detailed rims and tires; `off`: GT3's race wheels. Default on, off for phones and tablets |
+| `[video] car_reflection_method` | `auto` / `pixel` / `triangle` | how strongly each spot of a car's paint and glass reflects: `pixel` spot by spot as GT3 weighs it (a little more GPU time; needs Vulkan or Metal, else drawn as `triangle`), `triangle` estimated over each triangle as the car loads. `auto`: `pixel` on computers, `triangle` on phones and tablets. Cars take it as they load; changing to `pixel` from a start without it takes effect at the next start |
 | `[video] sharp_menu_models` | `on` / `off` | cars and prizes in the menus at the screen's resolution; `off`: at the game's own 640x448, like the menu art. Default on; phones and tablets keep license cards and trophies at 640x448 |
 | `[video] heat_haze` | `on` / `off` | GT3's heat shimmer over some trackside camera shots in replays, on some courses. Default off |
 | `[video] depth_of_field` | `off` / `standard` / `high` | GT3's soft focus in replays and demos, on some courses. `standard`: GT3's own blur; `high`: smoother on sharp screens, slower. Default off on phones and tablets, high elsewhere |
