@@ -1,6 +1,7 @@
 #include "gt4r/race/drive_camera.h"
 
 #include "race/camera_rig.h" // (roll_share_up)
+#include "gt4r/sim/step_rate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,13 +64,15 @@ float DriveCamera::draw() {
 }
 
 void DriveCamera::Spring::step(float input) {
-    v += ((input - x) * 750.0f + v * -17.0f) / 60.0f;
-    x += v / 60.0f;
+    const float hz = float(sim::StepRate::current().hz);
+    v += ((input - x) * 750.0f + v * -17.0f) / hz;
+    x += v / hz;
 }
 
 void DriveCamera::Shaker::step(float input) {
-    v += ((input - u) - 12.0f * v) / 60.0f;
-    x += v / 60.0f;
+    const float hz = float(sim::StepRate::current().hz);
+    v += ((input - u) - 12.0f * v) / hz;
+    x += v / hz;
     u = input;
 }
 
@@ -360,7 +363,7 @@ gt3r::race::CustomCamera DriveCamera::preset(int view, std::span<const CameraMou
 }
 
 ViewPose blend_poses(const ViewPose& a, const ViewPose& b, float t, float cut) {
-    if (!(t < 1) || a.body_hidden != b.body_hidden) return b;
+    if (!(t < 1) || a.body_hidden != b.body_hidden || a.cars_hidden != b.cars_hidden) return b;
     t = std::max(t, 0.0f);
     const float dx = b.eye.x - a.eye.x, dy = b.eye.y - a.eye.y, dz = b.eye.z - a.eye.z;
     if (dx * dx + dy * dy + dz * dz > cut * cut || std::fabs(a.fov - b.fov) > 0.2f) return b;

@@ -5,6 +5,7 @@
 #include "base/ee_math.h"
 #include "gt4r/sim/program.h"
 #include "gt4r/sim/record.h"
+#include "gt4r/sim/step_rate.h"
 #include "sim/exact/build_math.h"
 #include "sim/exact/tick.h"
 
@@ -38,7 +39,7 @@ const F kSteerUnit = F::raw(0x40747648);     // 12 / pi
 const F kComputerView = F::raw(0x3F2AACD9);  // 0.6667
 const F kWheelView = F::raw(0x3F8E38E3);     // 1.1111
 const F kWheel6View = F::raw(0x40A00000);    // 5
-const F kSixty = F::raw(0x42700000), kHundred = F::raw(0x42C80000), kNineHundred = F::raw(0x44610000), k4096 = F::raw(0x45800000);
+const F kHundred = F::raw(0x42C80000), kNineHundred = F::raw(0x44610000), k4096 = F::raw(0x45800000);
 const F kThree = F::raw(0x40400000), kFour = F::raw(0x40800000), kEight = F::raw(0x41000000);
 const F kThousandth = F::raw(0x3A83126E);
 
@@ -111,15 +112,17 @@ PadFrame PadFrame::from_bytes(const u8* b) {
     f.steer = gt3r::s16(w16(4)), f.b6 = b[6], f.nitrous = b[7];
     f.throttle = w16(8), f.brake = w16(0xA), f.back = w16(0xC), f.third = w16(0xE);
     std::memcpy(f.buttons.data(), b + 0x10, 16);
+    f.clutch = b[0x1F];
     return f;
 }
 
 void PadFrame::to_bytes(u8* b) const {
     auto w16 = [&](int o, u16 v) { b[o] = u8(v), b[o + 1] = u8(v >> 8); };
-    b[0] = flags, b[1] = kind, b[2] = u8(shift), b[3] = count;
+    b[0] = flags, b[1] = kind, b[2] = u8(shift), b[3] = flags & kPadClutch ? u8(16) : count;
     w16(4, u16(steer)), b[6] = b6, b[7] = nitrous;
     w16(8, throttle), w16(0xA, brake), w16(0xC, back), w16(0xE, third);
     std::memcpy(b + 0x10, buttons.data(), 16);
+    b[0x1F] = clutch;
 }
 
 void post_mail(PadFrame& frame, PadMail& mail, s8 control, bool player) {
@@ -148,7 +151,7 @@ PadTables pad_tables(const Program& program, u8 course_road) {
     auto w = [&](u32 a) { return F::raw(program.w(a)); };
     // 0x620270 ..: 100 / (60 b), at most 1
     for (u32 k = 0; k < 6; ++k) {
-        const F r = kHundred / (f_of(b(0x14 + k)) * kSixty);
+        const F r = kHundred / (f_of(b(0x14 + k)) * StepRate::current().a_second());
         t.ramp[k] = kOne < r ? kOne : r;
     }
     t.analog_jump = f_of(b(0x04)) * kHundredth;
@@ -591,7 +594,11 @@ void lean_steer(ex::Car& c, sim::Extra& xx, const PadTables& t, const SteerTable
     else if (next_cmd < -full) c.steer_cmd = -full, rate = k0;
 }
 
-void pad_clutch(ex::Car& c, const PadFrame& f, u8 style) {
+void pad_clutch(ex::Car& c, const PadFrame& f, u8 style, bool pedal) {
+    // Ours: a bound clutch pedal (PadFrame::clutch) is the request, from all the way out to pressed home, but for the race's holds:
+    // below idle the clutch slips rather than opening (rules_drive.cpp pedal_engage).
+    c.pedal.on = u8(pedal && style == 1 && (f.flags & kPadClutch) != 0);
+    c.pedal.engage = F(float(255 - f.clutch) / 255.0f);
     if (c.race_hold != 0 || c.hold != 0 || c.driver_kind == 8) {
         c.clutch_req = k0;
         return;
@@ -605,6 +612,7 @@ void pad_clutch(ex::Car& c, const PadFrame& f, u8 style) {
         c.shift_req = 0;
         return;
     }
+    if (c.pedal.on) return void(c.clutch_req = c.pedal.engage);
     if (style == 6 && (f.shift != 0 || h(f.back) != 0)) {
         c.clutch_req = k0;
         return;
@@ -776,7 +784,7 @@ void pad_controls(ex::Car& c, sim::Extra& xx, const WheelLayout& l, const PadTab
         one_speed_creep(c, f);
         return;
     }
-    pad_clutch(c, f, style);
+    pad_clutch(c, f, style, clutch_pedal_works(xx.drive.d));
     if (!stepless(c.p.d)) return;
     // a stepless box creeps: the throttle at least what holds the engine 500 rpm above idle
     if (!(c.handbrake < kHandbrakeHeld) && !(kWalk <= gt3r::ee::sqrt(c.speed * c.speed + c.lat_speed * c.lat_speed))) return;
@@ -814,7 +822,7 @@ void pit_answer(ex::Car& c, sim::Extra& x, const PadFrame& f) {
         const u16 a = flags;
         if (!(a & 0x100)) return;
         flags = u16(a ^ 0x100);
-        if ((flags & 0xC0) == 0) c.hold = 90;
+        if ((flags & 0xC0) == 0) c.hold = StepRate::current().steps<u16>(90, 75);
     }
 }
 
@@ -875,7 +883,7 @@ void driver_input(ex::Car& c, sim::Extra& x, const WheelLayout& l, const PadTabl
     // (not a ghost: the conductor's virtual 25, nothing in a single player's race)
     // the nitrous
     if (f.nitrous != 0 && c.driver_kind == 0 && k0 < x.drive.fuel.nitrous_share && k0 < x.drive.fuel.nitrous_left) {
-        x.drive.fuel.nitrous_steps = 6;
+        x.drive.fuel.nitrous_steps = StepRate::current().steps(6, 5);
         c.torque_wot = c.torque_wot * (x.drive.fuel.nitrous_share + kOne);
     }
     c.full_throttle = 1;

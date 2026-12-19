@@ -145,7 +145,8 @@ stands at the moment's place; a file without one (the next speed, driver +0x28, 
 start, the car is the player's. Ours runs the test to there with empty records, unseen, then puts the car at the recorder's moment.
 ✔ Test `license_best_laps_end_as_they_were_driven`: the disc's demonstrations cut at that moment, standing and moving starts, end on
 the same times.
-+0x148 is the music's play list (0x810 bytes) 🔎. The European disc's own (`p`) run at 50 steps a second.
++0x148 is the music's play list (0x810 bytes) 🔎. The European disc's own (`p`) hold 50 records a second and are raced at 50 steps a second
+(`docs/specs/physics.md` "The releases"): 11 of 11 end on their recorded times.
 
 **They come out as recorded.** ✔ Through the program's own race step (`gt4r_diff <disc> floats replays <name> run`) the twelve races, A-spec and
 B-spec, one to five computer cars, pit stops among them, end on their recorded times and best laps to the millisecond, Rdemo9's lap
@@ -175,7 +176,10 @@ file of it, in a section `RPLD`: the scrambled `ReplayData` a card's replay file
 - **The records**: the player's frame each step from the race's first, as the input phase read it, with the step's mail at +0x10 (the count
   6): B-spec's commands and the pit menu's choice (0x35BFE8, post_mail). Both take effect a step after they are asked, here as there. A
   B-spec car's pit wait that runs out (300 steps, 0x35C0B8) posts its choice by itself (0x35BF08: 1, 0xFE, 0xFE, 0xFE); a run played from
-  records takes its choices from them alone.
+  records takes its choices from them alone. Ours: a step driven with a bound clutch pedal has the flag 0x20 at +0, the count 16
+  at +3 and the pedal at +0x1F (0 let out .. 255 pressed home), so a saved replay or best lap of such a run keeps the pedal; without one
+  the records are as above. A best lap's folder stays in the data folder's `memorycard/`: Export to PS2 puts only the game's folder
+  on the card.
 - Not kept so (states only): runs of other races (events, missions, free runs, time trials), a run whose driver was changed in the pit (command 10), a scripted run driven by the
   computer.
 

@@ -8,6 +8,7 @@
 #include "gt4r/race/race_display.h"
 #include "gt4r/race/strobe.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -20,7 +21,7 @@ namespace gt4r {
 // What the display shows this frame.
 struct HudState {
     float speed = 0;                  // metres per second
-    float rpm = 0, red_line = 7000, rev_limit = 7500;
+    float rpm = 0, red_line = 7000, rev_dial = 8000; // (rev_dial: the rev counter's maximum, which picks its face)
     float top_speed = 70;             // metres per second: the speedometer's face
     int gear = 1;                     // -1 reverse, 0 neutral
     bool clutch_closed = true;        // the clutch is locked (0x343BE0): the gear's digit in full, else at half
@@ -52,6 +53,7 @@ struct HudState {
     std::string status;               // the status line over the panel ("FULL THROTTLE"); UTF-8
     float status_opacity = 0;
     bool status_red = false;          // (a penalty's seconds)
+    bool wrong_way = false;           // the wrong-way no-entry sign on status line 0x228C (RaceDisplay::vf28)
     std::string points_title, points_line; // the A-spec points' two lines (0x39C570, 0x39C6D0)
     float points_opacity = 0;
     bool fuel_on = true; // the race counts fuel (its gauge over the chase views)
@@ -70,7 +72,8 @@ struct HudState {
     float opacity = 1;                // of the whole display
     // The panels' smaller parts.
     float lateral_g = 0;              // the G meter's value in g: the sideways push felt (+ right: the point to the right)
-    float throttle = 0, brake = 0;    // the pedals, 0..1
+    float throttle = 0, brake = 0, clutch = 0; // the pedals, 0..1 (the clutch: how far it is pressed in)
+    bool clutch_shown = false;        // a clutch is bound and the gearbox is manual: its bar under the speed
     int suggested_gear = -1;          // the gear the car's driver would take for the corner ahead (-1 none)
     bool suggested_blink = false;     // the driver is braking for it (D +0x41): the suggested gear blinks
     bool shift_lamp = false;          // the engine past the gearbox's up-shift revolutions: the shift lamp blinks
@@ -156,7 +159,10 @@ public:
         float scale = 1;    // the placed picture's scale
         float opacity = 1;
     };
-    void draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals = nullptr);
+    // `on_externals`, if set, is called with the movie's external pictures (such as the result rows' car icons) at its
+    // last external's place in the draw list: what the movie draws after it (its fade-out) is drawn over them.
+    void draw_movie(const race::StrobeMovie& movie, const race::StrobePlayer& player, std::vector<MovieExternal>* externals = nullptr,
+                    const std::function<void(std::span<const MovieExternal>)>& on_externals = {});
     // A movie's text field whose words are cut to its box's width with "..." (the Race Monitor's car names: 0x3DA668
     // fits them with 0x48F790 to the field's width).
     void fit_field(const race::StrobeMovie::TextField* field) { fitted_fields_.insert(field); }

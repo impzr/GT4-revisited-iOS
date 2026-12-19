@@ -71,6 +71,18 @@ void level_steep(ex::Ground& g) {
 } // namespace
 
 Session::~Session() = default;
+Session::Session(const Session&) = default;
+Session& Session::operator=(const Session&) = default;
+
+size_t Session::heap_bytes() const {
+    auto v = [](const auto& list) { return list.capacity() * sizeof(list[0]); };
+    size_t n = v(cars_) + v(bodies_) + v(body_cars_) + v(extra_) + v(gx_) + v(layouts_) + v(speed_tables_) + v(emits_) + v(driver_aids_) +
+               v(driver_grip_) + v(mail_) + v(wheel_options_) + v(hits_) + v(hold_heading_) + v(line_heading_) + v(pit_by_caller_) +
+               v(start_counters_) + v(pace_kmh_) + v(prologue_cars_) + v(prologue_feel_) + v(prologue_contacts_) + v(specs_) +
+               v(equipment_) + v(blocks_) + v(states_) + v(back_) + v(posed_) + v(shown_) + v(car_contacts_) + v(poses_);
+    if (prologue_collide_) n += sizeof(prologue::Collision) + cars_.size() * sizeof(gt3r::sim::collide::exact::Body);
+    return n;
+}
 
 std::unique_ptr<Session> Session::open(Disc& disc, const std::string& course, std::span<const std::string> cars) {
     gt3r::Volume* vol = &disc.volume();
@@ -157,7 +169,7 @@ Session::Session(db::SpecDb& db, const Program& program, std::shared_ptr<const c
         if (!t.found) throw std::runtime_error("session: Prologue's tables are not in this build; this release is not supported yet");
         if (!road_->gtrw) throw std::runtime_error("session: a Prologue race needs its course's GTRW road");
         prologue_ = t, prologue_cars_.resize(entries.size()), prologue_feel_.resize(entries.size());
-        if (prologue_ && road_->gtrw) course_ground_ = std::make_unique<ex::CourseGround>(*road_->gtrw), course_query_ = std::make_unique<ex::CourseQuery>(*road_->gtrw);
+        if (prologue_ && road_->gtrw) course_ground_ = std::make_shared<const ex::CourseGround>(*road_->gtrw), course_query_ = std::make_shared<const ex::CourseQuery>(*road_->gtrw);
         // (the rule block's class grips and wear: a single race's wear on; a lesson's conductor has it off, and no row of the disc has any)
         if (prologue_) prologue::race_inputs(race_, *prologue_), prologue::race_rules(race_, *prologue_, options ? options->rules.data() : nullptr, true),
                        prologue_aids_ = prologue::aid_tables(program), prologue_step_ = prologue::step_tables(program), prologue_feel_tables_ = prologue::feel_tables(program, race_.sound_scales),
@@ -392,6 +404,7 @@ void Session::set_rank(size_t car, int place) {
 }
 
 void Session::release_start(int car) {
+    const StepRate::Scope at_rate(rate_);
     if (car < 0 || size_t(car) >= cars_.size()) return;
     if (prologue_) {
         cars_[size_t(car)].driver_kind = 0;
@@ -410,6 +423,7 @@ bool Session::count_rolling(size_t car) {
 }
 
 void Session::place_standing(size_t car, F x, F y, F z, F heading) {
+    const StepRate::Scope at_rate(rate_);
     if (car >= cars_.size() || !gt4_rules_) return;
     ex::Car& c = cars_[car];
     sim::Extra& g = gx_[car];
@@ -433,6 +447,7 @@ void Session::load_moment(size_t i, const ex::Car& c, const sim::Extra& x) {
 }
 
 void Session::stop_in_box(size_t car, F heading) {
+    const StepRate::Scope at_rate(rate_);
     if (car >= cars_.size() || !gt4_rules_) return;
     rules::standing_start(cars_[car], gx_[car], layouts_[car]);
     hold_heading_[car] = heading;
@@ -480,7 +495,7 @@ void Session::set_fuel(size_t i, gt3r::ee::F liters) {
 int Session::penalty_seconds(size_t i) const {
     if (i >= cars_.size() || cars_[i].finished != 0) return 0;
     const int steps = prologue_ ? prologue_feel_[i].penalty : gt4_rules_ ? gx_[i].aids.start_count : 0;
-    return (steps + 59) / 60;
+    return (steps + rate_.hz - 1) / rate_.hz;
 }
 
 bool Session::held_to_pace(size_t i) const {
@@ -824,6 +839,7 @@ void Session::collide() {
 }
 
 void Session::step_once(std::span<const race::CarInput> inputs, const Decider& decide, const std::function<void()>& near_pass) {
+    const StepRate::Scope at_rate(rate_);
     const u8 course_kind = race_.aids.course_category == 0xFF ? 0 : race_.aids.course_category; // (the course's category, 0xFF none)
     // The race's countdown (the race information's +0xBC; 0x34C210): the cars held while it runs.
     const bool countdown = holding_ || countdown_ > 0;
@@ -948,7 +964,7 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
             c.control = in.computer ? gt3r::s8(in.control) : 0;
             ex::PadFrame e;
             e.flags = f.flags, e.kind = f.kind == 6 && !prologue_ ? 4 : f.kind, e.shift = f.shift, e.steer = f.steer, e.throttle = f.throttle;
-            e.brake = f.brake, e.back = f.back, e.third = f.third;
+            e.brake = f.brake, e.back = f.back, e.third = f.third, e.clutch = f.clutch;
             if (in.computer || (prologue_ && c.driver_kind == 1)) { // (a player's car its driver brings to the line: 0x3DED50)
                 if (prologue_) prologue::pad_watched(c, e, *prologue_, prologue_cars_[i].special_row);
                 computer_outputs();
@@ -1051,9 +1067,9 @@ void Session::step_once(std::span<const race::CarInput> inputs, const Decider& d
 void Session::step(std::span<const race::CarInput> inputs, float dt) {
     pending_ += dt;
     int guard = 0;
-    while (pending_ >= kStep * 0.999f && guard++ < 240) {
+    while (pending_ >= rate_.length() * 0.999f && guard++ < 240) {
         step_once(inputs);
-        pending_ -= kStep;
+        pending_ -= rate_.length();
     }
     if (pending_ < 0) pending_ = 0;
 }
@@ -1117,7 +1133,7 @@ void Session::publish(size_t i) {
         const size_t a = placed ? (layouts_[i].axle[w] & 1) : (w >> 1);
         const float radius = c.p.tire_radius[a].host();
         const float spin_rate = radius > 0 ? c.w[w].rim_speed.host() / radius : 0;
-        x.spin[w] = std::fmod(x.spin[w] + spin_rate * kStep, 6.2831855f);
+        x.spin[w] = std::fmod(x.spin[w] + spin_rate * rate_.length(), 6.2831855f);
     }
     for (size_t slot = 0; slot < 4; ++slot) {
         const size_t w = kSlots[kind][slot];
@@ -1205,9 +1221,9 @@ void Session::publish(size_t i) {
         if (i < gx_.size()) {
             F rate = F();
             if (x.has_v && road_->length > 0) {
-                const F s(v), was(x.last_v), lap(road_->length), k60 = F::raw(0x42700000);
-                if (was <= s) rate = (was + lap * kHalf < s ? s - (was + lap) : s - was) * k60;
-                else rate = (s + lap * kHalf < was ? (s + lap) - was : s - was) * k60;
+                const F s(v), was(x.last_v), lap(road_->length), hz = rate_.a_second();
+                if (was <= s) rate = (was + lap * kHalf < s ? s - (was + lap) : s - was) * hz;
+                else rate = (s + lap * kHalf < was ? (s + lap) - was : s - was) * hz;
             }
             if ((!gt4_rules_ || prologue_) && !course_query_) cars_[i].f3e4 = F(v);
             gx_[i].near.course_rate = rate;

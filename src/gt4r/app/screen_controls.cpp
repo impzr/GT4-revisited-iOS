@@ -114,14 +114,17 @@ public:
         bar(76, "Accelerator", pedal(f.flags & 2, f.throttle), false);
         bar(102, "Brake", pedal(f.flags & 4, f.brake), false);
         bar(128, "Reverse", pedal(f.flags & 8, f.back), false);
+        // A clutch pedal's bar only while one is bound; the lines below move down to make room.
+        const float below = now.has_clutch ? 26 : 0;
+        if (now.has_clutch) bar(154, "Clutch", float(f.clutch) / 255.0f, false);
         std::string more = std::string("Steered by ") + (f.kind == 6 ? "a wheel, 900 degrees" : f.kind == 4 ? "a wheel, 200 degrees" : f.kind == 2 ? "a stick" : "buttons");
         if (f.shift) more += f.shift > 0 ? ", shift up" : ", shift down";
         if (f.third) more += ", handbrake";
         if (f.nitrous) more += ", nitrous";
         if (now.views & input::RaceInput::kPlayView) more += ", change view";
         if (now.views & (input::RaceInput::kBackView | input::RaceInput::kRearView)) more += ", look back";
-        ui.text(x, 156, Ui::elide(more, w), colors::kText);
-        float y = 182;
+        ui.text(x, 156 + below, Ui::elide(more, w), colors::kText);
+        float y = 182 + below;
         if (!in.wheel_steering(player_) && in.race_uses_menu_pad(player_))
             for (const std::string& line : Ui::wrap("Gran Turismo 4 original: the race reads the menu buttons, shown here as each race control. Changing one makes custom race controls from Gran Turismo 4 original plus the change.", w))
                 ui.text(x, y, line, colors::kDim), y += 12;
@@ -336,6 +339,26 @@ private:
         };
         for (const Binding& b : bindings(in)) add(b);
         rows_.action("Every race control", in.is_race_custom(p) ? "as bound here" : "as it comes", "as it comes", [&in, p] { in.set_race_layout(p, in.race_layout(p)); });
+        rows_.heading("Clutch and H-pattern shifter (manual gearbox)");
+        Binding clutch;
+        clutch.label = "Clutch";
+        clutch.target = gt3r::clutch_target();
+        add(clutch);
+        if (bound(in, clutch) != "-") {
+            const float grip = in.clutch_grip(p), engaged = in.clutch_engaged(p);
+            rows_.slider("Clutch starts to grip at", grip, gt3r::InputManager::kClutchGapMin, 1, 0.01f,
+                         [](float v) { return percent(v) + " pressed"; },
+                         [&in, p](float v) { in.set_clutch_grip(p, v); });
+            rows_.slider("Clutch fully engaged at", engaged, 0, 1 - gt3r::InputManager::kClutchGapMin, 0.01f,
+                         [](float v) { return percent(v) + " pressed"; },
+                         [&in, p](float v) { in.set_clutch_engaged(p, v); });
+        }
+        for (int gear = 0; gear < gt3r::kGearSlotCount; ++gear) {
+            Binding gate;
+            gate.label = gear == 0 ? "Gear R" : "Gear " + std::to_string(gear);
+            gate.target = gt3r::gear_slot(gear);
+            add(gate);
+        }
         rows_.heading("Songs (any buttons or keys, held together)");
         for (const gt3r::PadAction a : {gt3r::PadAction::NextSong, gt3r::PadAction::PreviousSong}) {
             Binding b;
@@ -393,14 +416,14 @@ private:
         const bool wheel = in.wheel_steering(player_);
         std::vector<Binding> out{axis("Steer (an axis)", gt3r::InputSource::Half::Full), axis("Steer left", gt3r::InputSource::Half::Negative), axis("Steer right", gt3r::InputSource::Half::Positive),
                                  button("Accelerate", PadButton::Cross), button("Brake", PadButton::Square), button("Handbrake", PadButton::Circle), button("Reverse", PadButton::Triangle)};
+        // The nitrous (player_controls.h kNitrousControl): the engine's extra control, on every device.
+        Binding nitrous;
+        nitrous.label = "Nitrous", nitrous.target = gt3r::extra_control(input::kNitrousControl);
         if (wheel) {
             for (const Binding& b : {button("Right paddle", PadButton::R1), button("Left paddle", PadButton::L1), button("Lever: shift up", PadButton::R2), button("Lever: shift down", PadButton::L2),
                                      button("Change view", PadButton::Select, true), button("Look back (wheel's Down)", PadButton::Down), button("Ghost (wheel's Up)", PadButton::Up),
                                      button("Pause", PadButton::Start)})
                 out.push_back(b);
-            // The wheel's nitrous (player_controls.h kNitrousControl): the engine's extra control, read into the game's key.
-            Binding nitrous;
-            nitrous.label = "Nitrous", nitrous.target = gt3r::extra_control(input::kNitrousControl);
             out.push_back(nitrous);
         } else {
             // The look round the car after Look back, as the shared engine's settings have it (gt3r::race_action_name): the
@@ -411,7 +434,7 @@ private:
             ahead.halves = true;
             for (const Binding& b : {button("Shift up", PadButton::R2), button("Shift down", PadButton::L2), button("Change view", PadButton::R1), button("Look back", PadButton::L1),
                                      axis(H::Full, gt3r::PadAxis::RX), ahead, axis(H::Negative, gt3r::PadAxis::RX), axis(H::Positive, gt3r::PadAxis::RX),
-                                     button("Nitrous", PadButton::Down), button("Ghost", PadButton::Up), button("Pause", PadButton::Start)})
+                                     nitrous, button("Driving line (license tests)", PadButton::Down), button("Ghost", PadButton::Up), button("Pause", PadButton::Start)})
                 out.push_back(b);
         }
         return out;

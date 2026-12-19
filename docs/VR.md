@@ -51,9 +51,11 @@ frustum.
 `RaceWorld::render_eyes` (`race_world.cpp`) collects the scene once from the head (`collect`: the course's lists and fades,
 the cars and their levels of detail, the smoke, the cars' reflection picture) and draws each eye into its canvas with
 `draw_view`, the flat view's own second half: the road's reflection buffer, the sun's glare and the lamps' glows per eye
-(their frustum), the picture's grade. The sky and the sun's disc are drawn round each eye, not round the head (a dome tens of
-metres across centred between the eyes would stand that near in stereo). The cars' reflections are looked up from the race
-camera's view (`DrawOptions::reflection_view`), so turning the head does not turn them. The canvas, cleared transparent,
+(their frustum), the picture's grade. The optional rendering passes run for each eye with its own off-center lens; the
+frame's time and the volumetric spray's input are taken once and given to both eyes (`Scene::new_frame`), as each eye's view
+steps a spray of its own. The sky and the sun's disc are drawn round each eye, not round the head (a dome tens of metres
+across centred between the eyes would stand that near in stereo). The cars' reflections are looked up from the race camera's
+view (`DrawOptions::reflection_view`), so turning the head does not turn them. The canvas, cleared transparent,
 then takes the race's display and the in-car view's mirror as on a screen: the engine shows it as the panel in front.
 
 `[vr] car_body = on` draws the own car's body round the in-car view; `seat_side = car` sits the player where the car's
@@ -66,9 +68,16 @@ The engine's `car_windows` (its game's tinted glass) has nothing to do here.
 The engine's `xr::Settings` (its docs/dev/VR.md "Settings"): Races (on the screen / in 3D), In-car view (turns with the car /
 level horizon), Your car in the in-car view, Steering (thumbstick / both grips as a wheel) and its rotation, the screen's and
 the race display's size and distance, In-car seat (middle, left, right, the car's driver's) and how far aside, the seat's
-height and reach, the refresh rate, the eyes' resolution, Recenter view (F9). On a PC with more than one kind of VR software,
+height and reach, the refresh rate, the eyes' resolution, Window during a race (desktops: `window_crop`, below), Recenter
+view (F9). On a PC with more than one kind of VR software,
 Headset software. In a headset the display's rows a headset decides (Screen, VSync, Frame rate, Gamma, 3D resolution, Dynamic
 resolution) show "The headset's".
+
+In a race in 3D, the computer's window shows the left eye's picture under the race display. An eye's lens is off center,
+so the middle of that picture points to the left (about 14 degrees on a Valve Index). **Window during a race** (`[vr]
+window_crop`): Centered where you look (the default) puts the direction the head faces at the window's center and shows the
+widest view about it that the eye's picture holds, worked out from the headset's own lens each frame; The left eye's whole
+picture shows all of it. Near things (the dashboard, the wheel) still sit a little to the side, as the left eye sees them.
 
 ## Building
 

@@ -218,6 +218,8 @@ constexpr size_t kLicenseUnit = 0x1F8, kLicenseUnits = 125, kCourseUnit = 0x238,
 
 // The zone of a program's region (MOption::setGameZoneDefault): its car lists' name ("CN_carlist").
 std::string game_zone_of(const std::string& region);
+// Gran Turismo mode's dealers' lists of a new game's zone (projects/gtmode/US_carlist.adc; db::DealerLists).
+std::string dealer_lists_file(const std::string& region);
 
 struct GameState {
     // Which project and page the menus go to and came from (MGame's attributes).
@@ -239,7 +241,7 @@ struct GameState {
         struct Row {
             u64 kept = 0; // the row's first 8 bytes, as loaded (❓ not named)
             u8 played = 0, enabled = 1;
-            gt3r::s8 order = -1, order2 = -1; // the place in the playing order (-1 none); its copy (the scripts' [3])
+            gt3r::s8 order = -1, order2 = -1; // the place in the playing order (-1 none; the scripts' [3]); on the jukebox's page (their [0])
             u32 kept_tail = 0;
         };
         u32 rows = 0; // 0 until the menus fill the list: then the racing group's pieces
