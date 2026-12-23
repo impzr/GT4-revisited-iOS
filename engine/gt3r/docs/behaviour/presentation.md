@@ -825,6 +825,35 @@ What a quick menu shows behind its layout depends on the mode
   Back from an item that keeps the menu (save, load ghost, a dialog), it starts
   again from the start.
 
+### §C6 Suspending a race
+
+Ours; the game has no such thing. SUSPEND & EXIT in the pause window's "Exit race?" (§E3), or
+"Suspend & exit" in the longer list (§E4), saves the race as it stands and leaves it. The title screen (Select; a "Resume race" button
+on touch screens) and Home ("Resume race") offer it until it is finished, also after the game was closed. A resumed race
+opens paused and goes on exactly as it would have, opponents, tires and laps
+included, and its finish counts like any other: the prize, the mileage and the
+records.
+
+- Suspending does not count the race as left. Leaving or restarting a race that was
+  resumed gives up its save.
+- One race is kept per disc. Suspending a second asks before it replaces
+  the first.
+- The race is also saved when the game is closed while it runs (the window's close button,
+  or quitting), and on a phone when the game goes to the background, so a race the system
+  closed is not lost. That save is kept apart from the player's own.
+- A GT Mode race goes with the saved game it was started from. Once that game has
+  moved on (a race, a purchase, a changed car), the race can no longer be resumed.
+  So opening GT Mode asks first: "Resume race", "Open GT Mode" or "Back". Only looking
+  around in GT Mode does no harm.
+- Arcade races do not affect it, except one in the same garage car, which asks in the
+  same way ("Start new race").
+- In a time trial or license test the best time, the best run and the ghost of the
+  earlier runs come back with the race, for the runs after it and for Save Ghost.
+- Online and 2-player races, machine tests in GT Mode, demonstrations and
+  previews cannot be suspended.
+
+(`src/race/suspend_saves.h`, `src/app/screen_suspended.cpp`; docs/dev/RACE.md "Suspend and resume")
+
 ---
 
 ## §D HUD
@@ -1230,6 +1259,10 @@ whatever the items say. Each part is drawn only while its item is on:
 | tires | the tire gauge (§D7) | the same |
 | accel / brake | two gauges standing on y 435: brake (`brake_gage`) at x 68, accel (`accel_gage`) at x 88, pushed left | the same |
 
+- **Outside replay meter.** The speed, unit, gear, panel and pedal gauges move
+  left together by 106 whole frame units in 16:9 (§K3 of the presentation spec).
+  At 4:3 they stay at the table positions. Fill screen uses the same whole-unit
+  rounding for the extra width.
 - **Steering monitor.** A light gray tick from 24 to 43 units above the pivot, and
   the `steering` mark on the circle of radius 43 about the pivot, moved round it
   and turned with the steering input, up to 90 degrees either side.
@@ -1283,9 +1316,11 @@ centered in the top quarter push its top down, the others its left or right
 side. While the controls are hidden nothing moves. Distances here are in units
 of the 640 x 360 UI.
 
-- **Meters.** The cluster moves into the area's bottom-right corner. When the
-  area is narrow it is also scaled by clamp(width / 560, 0.7, 1) about its
-  bottom-right corner.
+- **Meters.** The full cluster moves into the area's bottom-right corner. It
+  scales about that corner by the area's width divided by the smaller of 560
+  and the screen width minus 80, clamped to 0.7–1. In outside replay views,
+  the speed and gear stay at their normal size beside the pedal gauges (§D9)
+  as the touch buttons appear and fade (test `hud_replay_meter_beside_pedals`).
 - **Tire gauge.** It moves up to the area's bottom; it does not move sideways.
 - **Laps / times, rank, mini-map** (`Hud::draw`, `HudData::touch_controls`,
   the controls' drawn boxes from `TouchControls::control_bounds`; test
@@ -1359,6 +1394,10 @@ past the 4:3 frame on wide screens) and darkens its band (`bg`).
   (`RaceScreen::pause_exit`). The free practice before a GT race goes back to its
   pre-race menu after the transition. The attract demo and online races leave
   straight away instead.
+  Ours: when the race can be suspended (§C6), the buttons are SUSPEND & EXIT, EXIT and
+  CANCEL, so that each says what it does (EXIT is the disc's button, and does what OK does;
+  the first is ours, in its style); with the cursor on SUSPEND & EXIT the question reads "Exit now and resume later?". With another race suspended already, the
+  longer list asks whether to replace it, and Back returns to the question.
 - **EXIT in a replay** leaves at once. The automatic replay (§C4) and a replay
   opened from a quick menu end with the §C1 transition over their frame, then
   that menu; otherwise the player drives again. In the Replay Theater it goes
@@ -1386,7 +1425,8 @@ past the 4:3 frame on wide screens) and darkens its band (`bg`).
 
 Select in the pause window opens a plain list with more options:
 
-- in a race: Resume, Restart, Watch replay, Save replay, Camera, Gearbox, Exit;
+- in a race: Resume, Restart, Watch replay, Save replay, Camera, Suspend & exit,
+  Photo mode, Gearbox, Exit;
 - in a replay: Resume replay, Restart replay, Camera, Save replay,
   Stop replay (drive), Exit;
 - online: Resume, Camera, Gearbox, Retire (back to lobby).

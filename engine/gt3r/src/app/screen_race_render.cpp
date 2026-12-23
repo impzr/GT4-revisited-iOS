@@ -307,6 +307,31 @@ CarLook RaceScreen::car_look(const sim::VehicleState& s, bool player, size_t slo
     return look;
 }
 
+// The lightning's flash now (0..1): at the run's clock between its last two ticks.
+float RaceScreen::weather_flash() {
+    if (!weather_on() || !weather_.lightning) return 0;
+    return lightning_.flash(weather_t_ + (double(frame_alpha()) - 1.0) * step_.step());
+}
+
+// The rain seen from `eye` (a view of `seat`): its camera's velocity from where it was the last frame (none across a
+// cut or a jump), the streaks at the run's clock.
+void RaceScreen::add_rain(const render::Vec3& eye, const render::Vec3& right, const TyreSmoke::View& v, int seat) {
+    WeatherEye& we = weather_eye_[seat == 1 ? 1 : 0];
+    if (we.frame != frame_serial_) {
+        const render::Vec3 moved = eye - we.eye;
+        const bool fresh = we.frame + 1 == frame_serial_ && frame_dt_ > 1e-4 && render::length(moved) < 5.0f;
+        const render::Vec3 vel = fresh ? moved * float(1.0 / frame_dt_) : render::Vec3{};
+        we.velocity = fresh ? we.velocity * 0.7f + vel * 0.3f : render::Vec3{};
+        we.eye = eye, we.frame = frame_serial_;
+    }
+    race::Rain::View rv;
+    rv.eye = eye, rv.right = right, rv.forward = v.forward, rv.velocity = we.velocity;
+    rv.proj_x = v.proj_x > 0 ? v.proj_x : 1.5f;
+    rv.pixels_across = view_ && view_->pixel_width() > 0 ? float(view_->pixel_width()) : 1280.0f;
+    const double t = weather_t_ + (double(frame_alpha()) - 1.0) * step_.step();
+    rain_.add_items(items_, rv, t, weather_.rain, weather_flash());
+}
+
 // The view a smoke pass is culled for: the camera's direction and projection x scale.
 TyreSmoke::View RaceScreen::smoke_view(const CameraRig& c, float aspect, float fovy) {
     sim::Vec3 f = cam_forward(c);
@@ -516,6 +541,8 @@ void RaceScreen::collect_items(const render::Vec3& eye, const sim::Vec3& right, 
                     light.dir = e.light_dir, light.ambient = e.light_ambient, light.diffuse = e.light_diffuse;
                 leaves_.add_items(items_, r->sparks(), frame_alpha(), spark_view_, light);
             }
+    // A mod course's rain (race/weather.h): every view but the mirrors, after the cars, with the scene's depth.
+    if (!mirror && rain_.loaded()) add_rain(eye, cam_r, smoke_v, seat);
     // (With the volumetric spray, only the puffs of wheels on ground that throws no spray: update_smoke.)
     const bool main_passes = view == ItemsView::Main && passes_frame_.on;
     if (smoke_.loaded()) {
@@ -856,6 +883,20 @@ void RaceScreen::add_screen_passes(render::DrawOptions& o, const SDL_FRect& rect
             car_lamps_.add(ob, rect, cam.view(), eye, cam.frustum(rect.w / rect.h), glow->lamps, occl, &proj, &hist);
     }
     o.overlay = &ob;
+    if (weather_on()) { // (under the glare and the glows added above: drawn first)
+        render::ScreenBatch w;
+        w.rect = rect;
+        race::add_weather_overlay(w, weather_.darkness, weather_flash());
+        if (!w.empty()) {
+            const u32 base = u32(w.verts.size());
+            for (render::ScreenBatch::Draw& d : ob.draws) d.first += u32(w.idx.size());
+            for (u32& i : ob.idx) i += base;
+            w.verts.insert(w.verts.end(), ob.verts.begin(), ob.verts.end());
+            w.idx.insert(w.idx.end(), ob.idx.begin(), ob.idx.end());
+            w.draws.insert(w.draws.end(), ob.draws.begin(), ob.draws.end());
+            ob.verts.swap(w.verts), ob.idx.swap(w.idx), ob.draws.swap(w.draws);
+        }
+    }
     if (second || split) return; // the 2P halves: no haze, no vignette
     const SunParams& e = sun_.params();
     // The heat haze: Env0 flag 0x20 and a course shot whose GTRC record has +0x1C set (so
@@ -886,7 +927,8 @@ void RaceScreen::add_screen_passes(render::DrawOptions& o, const SDL_FRect& rect
 }
 
 void RaceScreen::render_drive(App& app, Ui& ui) {
-    app.note_race_scale();
+    app.note_race_frame(!paused_ && !quick_ && !photo_ && !export_setup_ && !scrub_muted_ && !editor_ && !logger_mode_ &&
+                        !preview_ && !backdrop_ && !demo_ && !attract_);
     // A replay's seek in flight: the picture before it held (frozen at the first frame drawn while it runs) until it lands.
     const bool picture_held = scrubber_.picture_held(), picture_freeze = scrubber_.take_freeze();
     // Once per frame; photo mode's renders upload their own times' (photo_animate), and its
@@ -1222,6 +1264,7 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
                 hud_.draw(ui.renderer(), d);
             }
             draw_event_icons(app, 0);
+            if (online_) draw_online_field(ui, rect);
         }
         if (show_perf_) {
             char line[160];

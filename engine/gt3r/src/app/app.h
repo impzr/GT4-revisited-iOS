@@ -2,6 +2,7 @@
 
 #include "app/benchmark.h"
 #include "app/screen_touch_overlay.h"
+#include "app/shader_wait.h"
 #include "app/ui.h"
 #include "audio/audio_engine.h"
 #include "base/config.h"
@@ -12,6 +13,7 @@
 #include "platform/display_insets.h"
 #include "platform/file_window.h"
 #include "platform/recent_discs.h"
+#include "platform/thermal.h"
 #include "race/cinema_scene.h"
 #include "race/custom_music.h"
 #include "race/interp.h"
@@ -21,7 +23,9 @@
 #include "render/dynamic_scale.h"
 #include "render/gamma_pass.h"
 #include "render/gpu_context.h"
+#include "render/thermal_governor.h"
 #include "render/video_settings.h"
+#include "vfs/pcsx2_relister.h"
 #include "vfs/vfs.h"
 #include "xr/xr_session.h"
 
@@ -126,9 +130,12 @@ public:
     void log_display();
 
     // [video] limit_60fps = on: on high-refresh displays draw about 60 frames a second (the game
-    // runs at 60 Hz); steadier when the computer is busy. Off (default): every display refresh.
+    // runs at 60 Hz); steadier when the device is busy. The default on phones and tablets; off elsewhere: every display refresh.
+    // On Android it also picks the display mode asked for (platform/display_rate.h).
     bool limit_60fps() const;
     void set_limit_60fps(bool on);
+    void set_thermal_control(bool on);
+    void set_vsync(bool on);
     // [video] show_fps = on | off (default off): the frame rate in a corner of the screen, over
     // every screen (App::draw_fps).
     bool show_fps() const { return show_fps_; }
@@ -205,9 +212,9 @@ public:
     // Races: the dynamic scale a race reaches is where the next launch starts ([video]
     // dynamic_start), so a phone that holds full resolution starts there and a slow one does
     // not start too high. Only with 3D resolution on Auto (a manual setting starts at its own
-    // value); cleared when 3D resolution or dynamic resolution change. note_race_scale: every
-    // race frame; remember_race_scale: when a race ends and when the app goes to the background.
-    void note_race_scale();
+    // value); cleared when 3D resolution or dynamic resolution change. note_race_frame: every race frame,
+    // with whether to judge its pace. remember_race_scale: when a race ends and when the app goes to the background.
+    void note_race_frame(bool playing);
     void remember_race_scale();
     // Applies [video] render_scale (after the setting changed).
     void apply_render_scale();
@@ -218,15 +225,23 @@ public:
     // start_device_test: Settings -> Display -> Performance benchmark.
     void start_device_test();
     struct DeviceTestStatus {
-        bool running = false, done = false, failed = false;
+        bool running = false, done = false, failed = false, stopped = false;
         std::string text; // what it is doing, or how it ended
     };
     DeviceTestStatus device_test_status() const;
     // The last result for this GPU (null: none), and the GPU it names ("Apple M1 Max"; the driver's word left out).
     const render::device_test::FileState* device_test_result() const;
     std::string device_test_gpu() const;
+    // The result's settings the player chose by hand, which win over it: how many, and using the result's instead.
+    int device_test_hand_set() const;
+    void use_device_result();
     // The test's choice for a [video] key on this device; nullopt when the player set the key or there is no result.
     std::optional<std::string> device_value(const std::string& key) const;
+    // Whether the player chose [video] `key` (missing or "auto": Automatic), and what Automatic is here: the test's value, else
+    // `otherwise`.
+    bool set_by_hand(const std::string& key) const;
+    std::string automatic_value(const std::string& key, const std::string& otherwise) const;
+    int msaa() const;
     // [video] car_reflections = on | off (default on, or the device test's choice): the cars' reflection map.
     bool car_reflections_on() const;
     // This process is the test's copy (--device-test <file>).
@@ -318,6 +333,8 @@ public:
     // or turns a mod on or off and keeps that in the config; the game's next start (title menu,
     // GT Mode, arcade) has the mods as they are now.
     void rescan_mods();
+    // The active mods' shader passes to the 3D renderer (render/mod_shaders.h), after the mods change.
+    void apply_mod_shaders();
     void set_mod_enabled(const std::string& id, bool enabled);
     // Set by the async file dialog callback; consumed on the main thread.
     void set_dialog_result(std::string path);
@@ -411,8 +428,11 @@ private:
     std::string data_dir_;
     std::string config_path_;
     MenuInput menu_;
+    ShaderWait shader_wait_;                     // holds the game as it opens until its 3D pipelines are built
+    void screen_event(const SDL_Event& e);       // to the screen on top, or the page that holds it (UI units)
     TouchOverlay touch_;
     race::MusicLibrary music_;
+    Pcsx2Relister pcsx2_relister_; // (registered PCSX2 packs listed again after a scan of the mods)
     bool music_access_ = true;
     // The disc's race songs (with mods) to the library, to measure their loudness.
     void measure_disc_music();
@@ -461,7 +481,7 @@ private:
     bool hold_scale_ = false; // hold_render_scale
     std::string display_logged_; // log_display's last line
     void reset_dynamic_scale();
-    float race_scale_ = 0; // note_race_scale: the dynamic scale in the last race frame (0: none)
+    float race_scale_ = 0; // note_race_frame: the dynamic scale in the last race frame (0: none)
     static double dyn_cycle_s();
     // The main loop rate set by App::apply_frame_limit (0: as fast as vsync allows).
     double frame_limit_rate_ = 0;
@@ -469,6 +489,22 @@ private:
     double frame_cap_ = 0; // set_frame_cap
     std::optional<platform::Aspect> aspect_override_; // set_aspect_override
     void apply_frame_limit();
+    void follow_refresh_rate();
+    // Android phones and tablets. The player's refresh request stays in effect until a slower step needs another.
+    bool thermal_allowed_ = false;
+    std::optional<render::ThermalGovernor> thermal_;
+    platform::ThermalMonitor thermal_monitor_;
+    bool thermal_race_frame_ = false; // the frame whose wall time arrives at the start of the next iteration
+    float thermal_top_hz_ = 0;
+    std::optional<float> thermal_vote_hz_;
+    void* thermal_surface_ = nullptr;
+    std::atomic<bool> thermal_resumed_{false};
+    double thermal_poll_s_ = 0, thermal_trace_s_ = 0;
+    void start_thermal_control();
+    void reset_thermal_steps(float hz);
+    void thermal_frame(double now_s, double frame_ms);
+    double thermal_limit(float hz);
+    void thermal_vote(std::optional<float> hz);
     // [video] gamma, and its pass while it is not 1 (destroyed before gpu_).
     float gamma_ = 1.0f;
     std::unique_ptr<render::GammaPass> gamma_pass_;
@@ -491,6 +527,7 @@ std::unique_ptr<Screen> make_setup_screen();
 std::unique_ptr<Screen> make_file_browser_screen(platform::FileWindowRequest request, platform::FileWindowAnswer answer);
 std::unique_ptr<Screen> make_hub_screen();       // home menu under the game
 std::unique_ptr<Screen> make_developer_screen(); // Developer options (tools)
+std::unique_ptr<Screen> make_suspended_screen(); // the suspended races, to resume or delete
 std::unique_ptr<Screen> make_browser_screen(const std::string& open_path = "");
 std::unique_ptr<Screen> make_jukebox_screen();
 std::unique_ptr<Screen> make_mods_screen();

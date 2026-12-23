@@ -1,6 +1,7 @@
 // Renderer workstream tests (CPU only: math, camera, procedural models).
 
 #include "render/camera.h"
+#include "render/cinema_pass.h"
 #include "render/dynamic_scale.h"
 #include "render/gamma_pass.h"
 #include "render/gpu_context.h"
@@ -138,6 +139,18 @@ int run_frames(render::DynamicScale& d, double hz, double gpu_at_1, double cpu_m
     return changes;
 }
 } // namespace
+
+TEST(dynamic_scale_follows_refresh_rate) {
+    render::DynamicScale d;
+    d.reset(1.0f, 60, 0.8f);
+    d.set_refresh(90); // every 2nd refresh
+    CHECK(std::abs(d.target_ms() - 2000.0 / 90) < 0.01);
+    CHECK(d.scale() == 0.8f && d.max_scale() == 1.0f);
+    d.set_refresh(120);
+    CHECK(std::abs(d.target_ms() - 1000.0 / 60) < 0.01);
+    d.set_refresh(0); // unknown: as it was
+    CHECK(std::abs(d.target_ms() - 1000.0 / 60) < 0.01);
+}
 
 TEST(render_dynamic_scale_targets_whole_refreshes) {
     render::DynamicScale d;
@@ -301,6 +314,25 @@ TEST(render_dynamic_scale_supersamples) {
     CHECK(near(d.scale(), 2.0f));
     d.reset(9.0f, 60); // at most 400%
     CHECK(near(d.scale(), 4.0f));
+}
+
+TEST(render_cinema_targets_follow_view_cycling) {
+    // View3D allows cycling at native resolution and reuses the targets when supersampling.
+    for (bool cycle : {true, false}) {
+        const CinemaTargets targets{cycle};
+        const auto hdr = targets.color(nullptr);
+        CHECK(hdr.cycle == cycle && hdr.load_op == SDL_GPU_LOADOP_DONT_CARE && hdr.store_op == SDL_GPU_STOREOP_STORE);
+        const auto normal = targets.color(nullptr, SDL_GPU_LOADOP_CLEAR, {0.5f, 0.5f, 1.0f, 1.0f});
+        CHECK(normal.cycle == cycle && normal.load_op == SDL_GPU_LOADOP_CLEAR && normal.clear_color.r == 0.5f);
+        const auto depth = targets.depth(nullptr, 0.0f);
+        CHECK(depth.cycle == cycle && depth.load_op == SDL_GPU_LOADOP_CLEAR && depth.store_op == SDL_GPU_STOREOP_STORE);
+        CHECK(depth.clear_depth == 0.0f && targets.depth(nullptr, 1.0f).clear_depth == 1.0f);
+        CHECK(targets.storage(nullptr).cycle == cycle);
+
+        // An overlay or a partial composite at dynamic resolution needs the existing pixels.
+        const auto overlay = targets.color(nullptr, SDL_GPU_LOADOP_LOAD);
+        CHECK(!overlay.cycle && overlay.load_op == SDL_GPU_LOADOP_LOAD && overlay.store_op == SDL_GPU_STOREOP_STORE);
+    }
 }
 
 TEST(render_perspective_depth_range) {

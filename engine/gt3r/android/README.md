@@ -25,6 +25,9 @@ keeps the pipelines it builds in a file in the user data folder
 (`vulkan_pipelines.cache`), so later starts skip building them again. A file
 from another GPU or driver version is not used.
 
+The APK carries the license, the third-party notices and the licenses for the fonts, glslang and SPIRV-Cross under
+`assets/licenses/` (`copyNotices` in `app/build.gradle`).
+
 ## Using it
 
 1. Copy your GT3 `.iso` or `.chd` to the device (or keep it on an SD card or USB drive). Create the CHD from the ISO with `chdman createdvd`.
@@ -46,6 +49,16 @@ or a controller without rumble).
 
 Phones and tablets start with dynamic resolution on and 2× MSAA
 (**Settings → Display**).
+
+**Limit to 60 fps** is on by default. Turn it off to ask for the display's fastest mode.
+**Thermal control** defaults to **Automatic**. If the phone warms up or a race or replay
+consistently misses frames, the game can step down to a rate it can keep. It tries faster
+rates again once the phone has cooled. On a screen running at 60 Hz there may be no lower
+step. Choose **Off** to leave the frame rate to the usual settings. Neither choice changes
+**Limit to 60 fps**.
+
+The performance benchmark, Film replays and video export keep their own timing.
+`gt3r.log` lists the available steps and records each change.
 
 Tested on the Pixel emulators (API 36, arm64): Vulkan renderer, boot →
 opening movie → title → Arcade → Time Trial → driving with touch controls

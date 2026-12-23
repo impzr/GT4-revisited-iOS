@@ -6,6 +6,8 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -15,11 +17,14 @@ import android.os.storage.StorageVolume;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.RoundedCorner;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
 
@@ -55,6 +60,104 @@ public class GT3Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         if (keepJoinLink(getIntent())) setIntent(new Intent(Intent.ACTION_MAIN));
         super.onCreate(savedInstanceState);
+    }
+
+    // The display's refresh rate ([video] limit_60fps; not in the headset build, which never asks): the mode asked
+    // for, and SDL told when the rate changes. SDL reads it only when the surface changes, which a switch of the rate
+    // alone does not do.
+    private DisplayManager.DisplayListener refreshListener;
+    private float refreshRate; // the last SDL was told
+
+    /**
+     * Called from native code (src/platform/display_rate.cpp): asks for the display's 60 Hz mode (`limit60`; none: the
+     * system's choice) or its fastest, at its current size. Without a wish of its own a game is held at the system's
+     * default rate for games (60 on many phones whose screens run at 90 or 120 Hz).
+     */
+    public boolean preferRefreshRate(boolean limit60) {
+        runOnUiThread(() -> {
+            Display d = getWindowManager().getDefaultDisplay();
+            if (d == null || isDestroyed()) return;
+            followRefreshRate();
+            Display.Mode now = d.getMode(), best = null;
+            for (Display.Mode m : d.getSupportedModes()) {
+                if (m.getPhysicalWidth() != now.getPhysicalWidth() || m.getPhysicalHeight() != now.getPhysicalHeight()) continue;
+                float hz = m.getRefreshRate();
+                if (limit60 && Math.abs(hz - 60) > 1) continue; // (59.94 too)
+                if (best == null || (limit60 ? Math.abs(hz - 60) < Math.abs(best.getRefreshRate() - 60) : hz > best.getRefreshRate()))
+                    best = m;
+            }
+            WindowManager.LayoutParams p = getWindow().getAttributes();
+            p.preferredDisplayModeId = best != null ? best.getModeId() : 0;
+            p.preferredRefreshRate = best != null ? best.getRefreshRate() : 0;
+            getWindow().setAttributes(p);
+            Log.i("GT3R", "Display mode asked: " + (best != null ? best.getRefreshRate() + " Hz" : "the system's choice")
+                  + " (" + d.getRefreshRate() + " Hz now)");
+        });
+        return true;
+    }
+
+    /**
+     * Called from native code (src/platform/display_rate.cpp, the thermal governor): the display's refresh rates at its
+     * current size, the fastest first.
+     */
+    public float[] refreshRates() {
+        Display d = getWindowManager().getDefaultDisplay();
+        if (d == null) return null;
+        Display.Mode now = d.getMode();
+        java.util.TreeSet<Float> rates = new java.util.TreeSet<>(java.util.Collections.reverseOrder());
+        for (Display.Mode m : d.getSupportedModes())
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight())
+                rates.add(m.getRefreshRate());
+        float[] out = new float[rates.size()];
+        int i = 0;
+        for (Float r : rates) out[i++] = r;
+        return out;
+    }
+
+    /**
+     * Called from native code (src/platform/display_rate.cpp, the thermal governor): asks for the display mode at
+     * {@code hz} at its current size (0: the system's choice), and tells SDL when the rate changes, as preferRefreshRate.
+     */
+    public void preferRefreshRateHz(float hz) {
+        runOnUiThread(() -> {
+            Display d = getWindowManager().getDefaultDisplay();
+            if (d == null || isDestroyed()) return;
+            followRefreshRate();
+            // Keep the choice of mode with Android. A forced mode ID could require a visible switch in mid-race.
+            WindowManager.LayoutParams p = getWindow().getAttributes();
+            if (p.preferredDisplayModeId == 0 && p.preferredRefreshRate == hz) return;
+            p.preferredDisplayModeId = 0;
+            p.preferredRefreshRate = hz;
+            getWindow().setAttributes(p);
+            Log.i("GT3R", "Display refresh asked: " + (hz > 0 ? hz + " Hz" : "the system's choice")
+                  + " (" + d.getRefreshRate() + " Hz now)");
+        });
+    }
+
+    private void followRefreshRate() {
+        if (refreshListener != null) return;
+        refreshListener = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) {}
+            @Override public void onDisplayRemoved(int id) {}
+            @Override public void onDisplayChanged(int id) {
+                if (id == Display.DEFAULT_DISPLAY) tellRefreshRate();
+            }
+        };
+        getSystemService(DisplayManager.class).registerDisplayListener(refreshListener, null);
+        tellRefreshRate(); // (it may have changed since the surface did)
+    }
+
+    private void tellRefreshRate() {
+        Display d = getWindowManager().getDefaultDisplay();
+        if (d == null || mSurface == null || d.getRefreshRate() == refreshRate) return;
+        Rect surface = mSurface.getHolder().getSurfaceFrame();
+        if (surface.width() <= 0 || surface.height() <= 0) return; // (no surface: SDL reads the rate with the next one)
+        refreshRate = d.getRefreshRate();
+        DisplayMetrics real = new DisplayMetrics(); // (the rest as SDLSurface.surfaceChanged gives it)
+        d.getRealMetrics(real);
+        nativeSetScreenResolution(surface.width(), surface.height(), real.widthPixels, real.heightPixels,
+                                  real.densityDpi / 160.0f, refreshRate);
+        onNativeResize();
     }
 
     @Override
@@ -135,6 +238,8 @@ public class GT3Activity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        if (refreshListener != null) getSystemService(DisplayManager.class).unregisterDisplayListener(refreshListener);
+        refreshListener = null;
         super.onDestroy();
         if (mSDLMainFinished) android.os.Process.killProcess(android.os.Process.myPid());
     }

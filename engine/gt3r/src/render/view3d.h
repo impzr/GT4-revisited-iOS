@@ -245,6 +245,14 @@ struct DrawOptions {
     bool accumulate_quiet = false;
     // The optional rendering passes (render/cinema_pass.h), all off by default.
     CinemaOptions cinema;
+    // Menu cars opt in even when drawn several times for antialiasing or fading over a page.
+    // Other intermediate pictures (e.g. the additive floor mirror) stay out of the shader chain.
+    enum class ShaderMods : u8 { Off, Opaque, MenuCar };
+    ShaderMods mod_shaders = ShaderMods::Opaque;
+    bool allows_mod_shaders() const {
+        return mod_shaders == ShaderMods::MenuCar ||
+               (mod_shaders == ShaderMods::Opaque && !repeated && !transmission && clear[3] >= 1 && composite_alpha >= 1);
+    }
 };
 
 // The grade pass's arithmetic on one 8-bit pixel: model.frag's gt3_grade on the CPU (tests).
@@ -810,6 +818,15 @@ private:
     SDL_GPUTexture* half_ = nullptr;
     SDL_Texture* half_wrapper_ = nullptr;
     int half_w_ = 0, half_h_ = 0;
+    // The shader mods' passes (DrawOptions::mod_shaders): drawn this frame (decided as the draw begins), and the two
+    // pictures they draw into in turn (target-sized, made when first needed; mod_b_ only for more than one pass).
+    bool mods_this_draw_ = false;
+    SDL_GPUTexture *mod_a_ = nullptr, *mod_b_ = nullptr;
+    SDL_Texture *mod_a_wrapper_ = nullptr, *mod_b_wrapper_ = nullptr;
+    bool mods_wanted(const DrawOptions& o);
+    bool ensure_mod_target(SDL_Renderer* renderer, SDL_GPUTexture*& t, SDL_Texture*& wrapper);
+    // The picture shown last (color_, or the mods' last picture): read_picture's and the capture's.
+    SDL_GPUTexture* shown_ = nullptr;
     // Supersampled targets that failed (GPU memory) lower this view's most: 75% of the failed
     // size each time, down to native.
     float scale_cap_ = platform::kMaxRenderScale;
@@ -832,7 +849,8 @@ private:
     bool ensure_accum();
     bool add_accumulated(SDL_GPUCommandBuffer* cmd, int pw, int ph, bool show = true); // (show: the mean into color_)
     bool show_accumulated(SDL_GPUCommandBuffer* cmd, int pw, int ph);
-    // The end of a draw: the capture, the halving blit, the submit and the composite into the 2D frame.
+    // The end of a draw: the shader mods' passes, the capture, the halving blit, the submit and the composite into the
+    // 2D frame.
     void present(SDL_Renderer* renderer, const SDL_FRect& rect, const DrawOptions& opt, SDL_GPUCommandBuffer* cmd, int pw,
                  int ph, float out_w, float out_h, bool cycle, bool fused_grade = false);
     bool ensure_grade_state(SDL_Renderer* renderer, SDL_GPUCommandBuffer* cmd, const DrawOptions::PostGrade& g);

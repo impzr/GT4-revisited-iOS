@@ -7,6 +7,8 @@ modern platforms: **Windows, macOS, Linux, Android, iOS, Meta Quest and PC VR**.
 [Installing](#installing) · [FAQ](#faq) · [Modding](docs/MODDING.md) ·
 [Controllers](docs/INPUT.md) · [Discussions](../../discussions)
 
+[Join the official GT Revisited Discord](https://discord.gg/BaxPA5DRA7)
+
 You need a disc image (`.iso` or `.chd`) of your own copy of the game. Nothing
 from the game is included here. Cars, courses, menus, movies and music are
 loaded from your image at runtime and never extracted to disk.
@@ -53,8 +55,7 @@ PS2.
   skill, and your grid slot.
 - Custom cameras: build your own race views in the camera editor (chase, hood,
   cockpit) with your own field of view and mirror, and share them
-- NTSC-U, PAL and NTSC-J discs, the *Gran Turismo Concept* discs, and modded
-  discs like GT3: Concept
+- NTSC-U, PAL and NTSC-J discs, and the *Gran Turismo Concept* discs
 - Playable on budget phones, 90 fps on the Quest 3, and an OpenGL ES renderer
   for old PCs without Vulkan
 
@@ -75,6 +76,8 @@ PS2.
 - Extra views: bumper with no mirror, far chase, free look on the right stick,
   and the driver's view of any car in replays
 - mph or km/h on any disc
+- Suspend a race from the pause menu and finish it later, even after closing
+  the game
 - Skip songs from the pause menu, or with a button combo mid-race
 - Full detail on distant cars, and the showroom's detailed wheels in races
 - Replay effects (blur, heat haze, vignette) on or off
@@ -109,7 +112,7 @@ Mods screen, and import saves or PCSX2 memory cards from the Load game page
 original are [listed below](#differences-from-the-original).
 
 **Found a bug?** Open an [issue](../../issues) and attach the log (Settings →
-Disc & saves → Show the log).
+Disc & saves → Open log folder).
 
 **Is it free?** Yes. It's open source, with no account and nothing to buy.
 
@@ -271,7 +274,7 @@ play needs a newer version ([Updates](#online)). A release package says how to s
 | `music_playlist.txt` | your songs' playlist (their order and check marks) |
 | `music_songs.txt` | your songs as the last scan found them, and how loud each is (so the next start has them at once) |
 | `screenshots/` | F12 screenshots |
-| `gt3r.log` | this session's log, for bug reports (Settings → Disc & saves → **Show the log**); after a crash it ends with why the game closed. Your home folder shows as `~` and your user name as `<user>`; it stops at a few MB |
+| `gt3r.log` | this session's log, for bug reports (Settings → Disc & saves → **Open log folder**); it starts with the version and what it was built from; after a crash it ends with why the game closed. Your home folder shows as `~` and your user name as `<user>`; it stops at a few MB |
 | `gt3r.prev.log` | the session before this one's log (the one that crashed, once you start the game again) |
 | `vulkan_pipelines.cache` | the graphics driver's compiled shaders, so races start sooner (safe to delete; `cache/` under a launcher) |
 
@@ -304,14 +307,15 @@ are only there:
 | `[video] aspect` | `16:9` / `4:3` / `fill` | the game's picture: 16:9 (default), 4:3 like on a 4:3 TV, or the whole screen (races use its full width; menus and movies stay 4:3) |
 | `[video] gamma` | `0.5`..`2.0` | the whole picture lighter (higher) or darker (lower) in its shadows and middle tones, black and white unchanged; default `1`, GT3's colors (Settings → Display → Gamma, with a row to reset it). Screenshots keep GT3's colors |
 | `[video] vsync` | `1` / `0` | wait for the display refresh |
-| `[video] limit_60fps` | `on` / `off` | on 120 Hz and faster displays, draw about 60 frames a second (every Nth refresh) |
+| `[video] limit_60fps` | `on` / `off` | on 120 Hz and faster displays, draw about 60 frames a second (every Nth refresh); on by default on Android phones and tablets, where it is also asked for the display's 60 Hz mode (`off`: its fastest) |
+| `[video] thermal` | `auto` / `off` | Settings → Display → Thermal control (Android phones and tablets). Automatic, the default, can lower the frame rate as the device warms up or a race falls behind. It tries faster rates again as the device cools. Your Limit to 60 fps setting stays the same. |
 | `[video] show_fps` | `on` / `off` | the frame rate in a corner of the screen (default off) |
-| `[video] msaa` | `1` `2` `4` `8` | 3D anti-aliasing (clamped to the GPU); default 4, 2 on phones, tablets and the Quest (Android, iOS) |
+| `[video] msaa` | `auto` `1` `2` `4` `8` | 3D anti-aliasing (clamped to the GPU); default `auto`: the performance benchmark's choice, else 4, 2 on phones, tablets and the Quest (Android, iOS) |
 | `[video] anisotropy` | `1` `2` `4` `8` `16` | anisotropic texture filtering (`1` = off); default 4 |
 | `[video] texture_compression` | `on` / `off` | large textures (512 x 512 and up, without transparency: high-resolution mod cars, texture packs) take a quarter of the video memory, for a slight loss of quality; default `off`. Each GPU is tested before it is used, and stays uncompressed if it draws them wrong |
 | `[video] render_scale` | `auto`, `0.5`..`4.0` | 3D resolution vs. the screen; above `1.0` the 3D views render larger and are scaled down (supersampling), up to 16384 pixels a side |
 | `[video] dynamic_resolution` | `on` / `off` | lower the 3D resolution (to 50% at most) when the GPU can't keep up and raise it while it keeps up, up to `render_scale`; with `auto`, up to the screen's full resolution (at most 1440 lines), starting where the last race ended (kept in `dynamic_start`). Default on for phones and tablets |
-| `[video] car_detail` | `original` / `high` / `full` | the cars' models in races: `original` GT3's, distant cars switching to simpler models; `high` more cars keep their full detail while your device holds 60 fps; `full` every car in full detail at any distance. Default `full`, `high` for phones and tablets (an earlier `full_car_detail = on` reads as `full`, `off` as `original`) |
+| `[video] car_detail` | `auto` / `original` / `high` / `full` | the cars' models in races: `original` GT3's, distant cars switching to simpler models; `high` more cars keep their full detail while your device holds 60 fps; `full` every car in full detail at any distance. Default `full`, `high` for phones and tablets (an earlier `full_car_detail = on` reads as `full`, `off` as `original`) |
 | `[video] generate_mod_lods` | `on` / `off` | with `car_detail` at `original` or `high`: simpler far models made as a race loads for mod cars of more than 20,000 triangles that bring none of their own; default `off` |
 | `[video] showroom_wheels` | `on` / `off` | close cars in races get the car menus' detailed rims and tires; `off`: GT3's race wheels. Default on, off for phones and tablets |
 | `[video] car_reflection_method` | `auto` / `pixel` / `triangle` | how strongly each spot of a car's paint and glass reflects: `pixel` spot by spot as GT3 weighs it (a little more GPU time; needs Vulkan or Metal, else drawn as `triangle`), `triangle` estimated over each triangle as the car loads. `auto`: `pixel` on computers, `triangle` on phones and tablets. Cars take it as they load; changing to `pixel` from a start without it takes effect at the next start |
@@ -330,7 +334,7 @@ are only there:
 | `[music] folder` | path | your music folder (absent: the user data folder's `music/`; Settings → Audio) |
 | `[saves] folder` | path | the save folder for `saves/` and `replays/` (absent: the user data folder; Settings → Disc & saves). On Android, a folder picked there (not a path) |
 | `[music] show_song` | `on` / `off` | the race song on the pause screen, with L1 / R1 to skip (default on) |
-| `[music] next_race` | `next` / `same` | next (default): a new song every time, as GT3 does; same: a race, restart or replay starts with the song the last one ended on, from its start (Settings → Audio → Next race starts with) |
+| `[music] next_race` | `next` / `same` | Music at race start. Advance the playlist (default) or restart the last track at the start of a race or replay. (Settings → Audio → Next race starts with) |
 | `[music] race_song` | text | the race song playing last (`disc:` or `yours:` and its id), for `next_race = same` |
 | `[race] views` | `all` / `gt3` | race views: GT3's plus bumper without mirror and far chase, or GT3's only (Settings → Cameras); your own cameras follow either |
 | `[race] camera_shake` | `on` / `off` | GT3's in-car vibration (Settings → Cameras) |
@@ -358,14 +362,14 @@ new name or over a save, rename, copy and delete. The game being played
 autosaves after every race and continues at the next launch. A save that
 cannot be read (damaged, or from a newer version) is never written over.
 
-**Settings → Disc & saves → Save folder** keeps the saves and replays in another
-folder, for example one that Syncthing, Nextcloud or a cloud drive keeps the
-same on your phone and tablet. On Android it can be any folder the system's
-folder picker offers. A folder without saves gets a copy of yours; a folder
-that already has saves (from your other device) is used as it is, so that
-device's game continues. The game's own folder keeps its saves, and **Use the
-game's save folder** goes back to them. Play on one device at a time: two
-devices saving the same game at once leave the sync app two copies of it.
+Choose **Settings → Disc & saves → Save folder** to store saves and replays
+in another folder, including one synced across devices. On Android you can use
+any folder the system picker supports. If the folder already contains saves,
+the game uses those. Otherwise it copies your saves there. Your original saves
+stay in place. Select **Use default save folder** to switch back.
+
+Let your files finish syncing before you switch devices. Playing the same
+save on two devices at once can create conflicting copies.
 
 **Save editor** (main menu) changes a save of the disc's region: credits,
 prize money, the day, races, wins and trophies, the endings seen; the garage
@@ -432,13 +436,15 @@ players, each on their own machine, with CPU cars up to 32 cars in all:
   under **Relay server** in the lobby.
 - **Host by address / Join by address** works without any server, on a LAN
   or with UDP port 47630 forwarded to the host.
+  Online battles on your local network are listed under the relay server:
+  choose one to join it.
 - Every car of the game can race, none locked: chosen by maker, by class, or from
   your GT Mode garage. The classes are the arcade's C, B, A, S and rally cars: its
   class lists' cars (raced as the arcade does), and every other car by its weight
   per power, as GT3 classes garage cars.
-- The host's **Car rules** limit the cars: class, production or race cars,
-  drivetrain, NA or turbo, stock cars only, stock settings only, which tires, a
-  power limit, mod cars. The car page can list only the cars allowed. The host can also turn on
+- The host's **Car rules** limit the cars: each player's favorites (Select on the
+  car page marks one), class, production or race cars, drivetrain, NA or turbo,
+  stock cars only, stock settings only, which tires, a power limit, mod cars. The car page can list only the cars allowed. The host can also turn on
   **Tire wear**.
 - Each player chooses their car's **My tires** (the sets the tune shop sells for it;
   an arcade car's racing or drift tires too) and can change its **Car setup** in
@@ -612,9 +618,10 @@ read [CONTRIBUTING](CONTRIBUTING.md) before sending changes.
 ```text
 gt3r [disc.iso] [--hub] [--host | --join <code>] [--screen <id>] [--browse <vol path>] [--shot <out.png>]
      [--visible] [--headless] [--pace <n>|display|off]
-     [--msaa <n>] [--render-scale <s>] [--no-gpu] [--gles] [--gles-driver] [--help]
+     [--msaa <n>] [--render-scale <s>] [--no-gpu] [--gles] [--gles-driver] [--version] [--help]
 ```
 
+- `--version` prints the version and what it was built from ([PLATFORMS](docs/dev/PLATFORMS.md#build-information)).
 - `--help` lists the options, every screen id and the testing variables (`GT3R_*`).
 - `--hub` starts in Developer options (or set `start = hub` under `[app]`).
 - `--host` starts in Online battle with a session created, and prints its code

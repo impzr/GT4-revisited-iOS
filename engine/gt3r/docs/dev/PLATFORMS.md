@@ -165,7 +165,9 @@ remove, rename, copy, exists, modification time) take those paths on Android and
 among its folder's children (exact name first, else ignoring case) and remembers the ids folder
 by folder (a listing replaces only its own folder's), checked before each use because a sync app
 changes the folder too. A whole folder tree (a PCSX2 texture pack's pictures) is listed in one
-call, `docWalk`: one provider query per folder, with no check per folder. SDL then reads and writes the
+call, `docWalk`: one provider query per folder, with no check per folder, made without holding
+`DocumentTree` (a registered texture pack is listed again on a thread of its own,
+`vfs/pcsx2_relister.h`, while the game reads other files). SDL then reads and writes the
 document's own `content://` URI. Writing a save keeps the write-then-rename of other platforms:
 the `.tmp` file is written, the old file deleted and the `.tmp` renamed (`renameDocument` does not
 replace); a provider that renames nothing gets a copy and a delete. Every file is created as
@@ -271,7 +273,7 @@ gamepad keeps the touch controls hidden until the screen is touched.
 routed as the VR controller's pointer is (`App::pointer_script`). It tests mouse and
 touch handling without a person at the machine, and `--shot` shows the pointer's arrow. Such a run
 has no window and takes none of the player's own input ([TESTING.md](TESTING.md#scripted-runs));
-the script's `blur` and `focus` still reach the app.
+the script's keys, `blur` and `focus` still reach the app.
 Steps are separated by `;`:
 
 | Step | Event |
@@ -285,6 +287,8 @@ Steps are separated by `;`:
 | `tap:<x> <y>` | a finger's tap (no hover) |
 | `pinch:<x> <y> <from> <to>` | two fingers centred on the point, moving from `from` to `to` units apart in 8 steps |
 | `blur`, `focus` | the window loses / gets back the focus (queued as SDL's window events, so the whole app sees them: a race pauses, rumble is sent again) |
+| `keydown:<key>`, `keyup:<key>` | a keyboard key by SDL's name (`Return`, `Tab`, `Down`), queued the same way; leave a few frames between the two |
+| `background`, `foreground` | a phone's app switch, sent to the screen: a race pauses and is saved ([RACE.md](RACE.md#suspend-and-resume)) |
 
 The log names each step with its frame. Example (the online lobby's car page, then the
 classes, then Class B):
@@ -294,9 +298,76 @@ GT3R_POINTER_SCRIPT="wait:40;click:100 191;wait:15;rclick:5 5;wait:10;click:90 3
 GT3R_SHOT_FRAME=120 GT3R_ONLINE="host" ./build/gt3r.app/Contents/MacOS/gt3r disc.iso --screen online --shot out.png
 ```
 
+## Build information
+
+The log starts with what the game was built from; `gt3r --version` prints the same, and a crash's note repeats it in
+one line. Benchmark results and suspended races hold it too. **Settings → General → About** names the project's page and
+who made it; a build from another repository names that one first.
+
+```text
+GT3 Revisited 0.9.7
+Copyright (c) 2026 Matthew Pulsipher and the GT3 Revisited contributors
+
+Source:          github.com/matt-pulsipher/GT3-revisited
+Revision:        8a882f3700000000000000000000000000000000-dirty
+Changes:         sha256 9bcbbfb20778b13c
+Branch:          master
+Tag:             v0.9.7
+Build:           Release, Linux x86_64
+Compiler:        Clang 21.1.0
+Built:           2026-12-19 23:42:00 UTC
+Started:         2026-12-20 10:15:02 on Linux
+```
+
+- The **copyright** line is the project's in `LICENSE`. A fork adds its own beside it; up to two more are shown.
+- **Source** is the `origin` remote as host/owner/repository (on GitHub Actions the run's repository). Credentials,
+  ports and queries are dropped; a local path, an IP address or a private host name shows as Unknown.
+- **Upstream**, when the source is another repository or Unknown, is the project's own.
+- **Revision** is the checked-out commit: `-dirty` when tracked files differ from it, `(unverified)` when nothing says
+  whether they do. A pull request's CI build is the merge commit in the base repository; **Branch** then names the
+  commit merged: `pull/7/merge (someone/GT3-revisited fix at 0123456789ab)`.
+- **Changes**, only with `-dirty`: the start of the changes' SHA-256, the same for the same changes to the same commit.
+  `git diff HEAD --binary --full-index | shasum -a 256` gives it with git's default settings.
+- **Branch** is Unknown on a detached HEAD; **Tag** is None when the commit has none.
+- **Built** is when any of this last changed, not each incremental build's time. `SOURCE_DATE_EPOCH` sets it.
+
+An app built on the engine from a checkout of its own adds **Engine**, **Engine upstream**, **Engine revision**, **Engine changes**, and
+**Engine recorded** when the engine's commit isn't the one its submodule records.
+
+`cmake/BuildInfo.cmake` runs `cmake/ResolveBuildInfo.cmake` on every build; it writes one source file, and only when
+something changed (`src/base/build_info.h` reads it). The game's program file holds it too
+(`strings gt3r | grep build-info`). The build fails when the program doesn't (`cmake/CheckBuildInfo.cmake`), or when a
+tree's copyright line and upstream address aren't the ones its digest was made of (`GT3R_NOTICE_SHA256` in
+`cmake/BuildInfo.cmake`: the line, a newline and the address). Changing either means a new digest.
+
+**Building without git** (a source archive): the fields are Unknown unless the packager gives them, as CMake
+variables or in the environment. In a git checkout the checkout's own revision counts.
+
+```bash
+cmake -S . -B build -DGT3R_SOURCE_REPOSITORY=https://github.com/owner/repository \
+      -DGT3R_SOURCE_REVISION=<commit> -DGT3R_SOURCE_BRANCH=<branch> -DGT3R_SOURCE_TAG=<tag>
+```
+
+### Verifying attribution
+
+Include `base/build_info.h` and read `const auto& b = gt3r::build_info()`. The application record is
+`b.attribution` with `b.source`. When `b.has_engine` is true, use `b.engine_attribution` with `b.engine` for the
+separate engine. A standalone GT3 Revisited build uses the application record.
+
+- `SourceInfo::upstream` and `copyright` identify the original repository and notice. `made_by()` gives the author
+  credit. `repository` identifies the distribution's source checkout when known.
+- `Attribution::project` is the stable project identifier (GT3R for this engine). Schema 1 sets
+  `preserve_authorship` to true. This project policy keeps original credits when a distribution changes its branding.
+- `b.attribution.verifies(b.source)` checks the schema, policy and SHA-256 digest of the original identity.
+  The check is independent of release name, version, Git remote and revision. For an independent comparison, check
+  `digest` against the value from a trusted build of the same project with the same notice and schema.
+  A matching digest alone cannot authenticate the publisher or the rest of the executable.
+
 ## CI
 
-`.github/workflows/build.yml`:
+`.github/workflows/build.yml`. In a public repository every job runs on GitHub's runners; in a private one the
+checks below run on the project's own runners, a fresh VM or container per job (`gt3r-linux` and `gt3r-android` on
+x86_64 Linux, `gt3r-macos` for macOS and iOS, `gt3r-windows`), and the release and nightly jobs don't run.
 
 - **changes**: on a pull request, whether it changes anything but documentation (Markdown files, `docs/`); one that
   doesn't runs none of the jobs below.
@@ -305,7 +376,7 @@ GT3R_SHOT_FRAME=120 GT3R_ONLINE="host" ./build/gt3r.app/Contents/MacOS/gt3r disc
   skip).
 - **android**: JDK 21, installs NDK 27.0.12077973 + CMake 3.22.1 with
   sdkmanager, fetches SDL, `assembleDebug` (a pull request's: `-Pabis=arm64-v8a`), uploads the APK.
-- **ios** (macos-15, or the self-hosted Xcode image on trusted runs): configures with Ninja and builds the app for
+- **ios** (macos-15; in a private repository, the self-hosted Xcode image): configures with Ninja and builds the app for
   devices, unsigned (no artifact: an unsigned app installs nowhere); master's push runs also configure and build it with
   the Xcode generator.
 
@@ -335,11 +406,15 @@ system or Homebrew SDL.
 Every desktop package also has `recomplauncher.json` at its top, beside `gt3r.exe` or `gt3r.app`
 (Linux: above `bin/gt3r`), copied from the repository root by job `package`. A third-party launcher
 that installs and updates the game from these releases reads it: which program starts the game, how
-the disc image is passed (`gt3r <disc image>`), the discs' serials, and the save folders under its
-data folder. Its format is `docs/recomplauncher.schema.json` in `elripalda/RecompLauncher`; under that
-launcher the game keeps all its data in `RECOMPLAUNCHER_DATA` and shows only updates online play
-needs (README, "Started from a launcher"). Change the file when the program's name, its command line, the supported
-discs or the save folders change.
+the disc image is passed (`gt3r <disc image>`), the discs' serials, the save folders under its data
+folder, and the display settings it shows on its own page of the game (`config` and `settings`: a
+choice writes its key in `config.ini`'s `[video]`, as Settings does). The launcher can write a key
+but not take it out, so a setting the performance benchmark chooses has `auto` there as its default
+and first choice. The format is `docs/recomplauncher.schema.json` in `elripalda/RecompLauncher`; under that launcher the
+game keeps all its data in `RECOMPLAUNCHER_DATA` and shows only updates online play needs (README,
+"Started from a launcher"). Change the file when the program's name, its command line, the supported
+discs, the save folders, or a listed setting's key, values or default change (test
+`launcher_settings_page`).
 
 CI jobs `package`, `package-android` and `package-quest` build these on `v*` tags and manual
 runs (`workflow_dispatch`) and upload them as artifacts. The macOS app is
@@ -409,7 +484,10 @@ passed every test):
   triggers and wheel haptics are untested with real devices; the wheel force
   direction may need `[ffb] invert = on` on some wheels.
 - Real Linux desktop sessions are unverified (see the table).
-- **High-refresh displays:** every platform draws every display refresh by
-  default. Settings → Display → Limit to 60 fps (`[video] limit_60fps = on`)
+- **High-refresh displays:** desktops draw every display refresh by
+  default, and so do iPhones and iPads; Android phones and tablets are limited to 60 fps. Settings → Display → Limit to 60 fps (`[video] limit_60fps = on`)
   draws every Nth refresh on 120 Hz and faster displays (120 Hz → 60 fps,
   144 → 72) through SDL's main loop rate; checked on a 120 Hz Mac display.
+  A 90 Hz display draws every refresh that way, so on Android the limit also asks
+  for the display's 60 Hz mode, and turning it off asks for the fastest one
+  (`GT3Activity.preferRefreshRate`; the Quest build never asks).

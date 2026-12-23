@@ -5,7 +5,7 @@ What to run for a change, and about how long it takes on the development Mac. Th
 
 ## Tiers
 
-A merge to the private master needs only the change's own tier. The whole suite runs on no disc and US 1.10 only;
+Run the tier that matches your change before merging. The whole suite runs on no disc and US 1.10 only;
 the other discs run the changed area's tests, picked by a name filter, not whole suites:
 
 | Change | Run | Time |
@@ -199,7 +199,7 @@ hexadecimal strings (the actual hash is omitted if playback never reaches the
 recording end). `configuration` records the effective typed video snapshot,
 replay options, music selection/observation, command-line override sources and
 relevant diagnostic environment variables. `system` records the build version,
-git commit/dirty state when built from a git checkout, platform, windowless
+the build information ([PLATFORMS](PLATFORMS.md#build-information)), platform, windowless
 state, renderer and runtime GPU facts. `disc` records the opened disc's serial,
 version, video mode, region key, file digest and modified-release flag when a
 disc is open. `mods` records the active mod count, per-mod identity/counts and
