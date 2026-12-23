@@ -25,7 +25,7 @@ engine's. Our code is in namespace `gt4r`, the engine's in `gt3r`.
 The app's name, "GT4 Revisited", is in `src/gt4r/app/app_identity.h`: the window, the system's
 app name (`org.gt4revisited.gt4r`), message boxes, `--version`. At start it gives the engine the
 name, version and log file stem (the engine's `base/app_identity.h`), which the engine uses for
-the log (`gt4r.log`, `gt4r.prev.log`, its first line), the text a host sends a player whose copy
+the log (`gt4r.log`, `gt4r.prev.log`, the build information it starts with), the text a host sends a player whose copy
 is too old, and the disc's volume in the log.
 
 ## Principles (the shared engine's, kept here)
@@ -113,16 +113,17 @@ then Shadows only is tried on top of it, the first that holds kept (`lighting_sh
 them; it takes the settings live (`App::effect_settings` each frame), its models load with the
 triangles to trace (`App::device_test_ray_tracing`), and a trial is sampled from the first frame
 that traced. The result (`device_test.ini` in the data folder, for this GPU and driver) gives what
-Automatic means where the player set nothing in `[video]`: `App::msaa`, `App::car_detail`,
+Automatic means where the player set nothing in `[video]`, or `auto`: `App::msaa`, `App::car_detail`,
 `App::smaller_smoke` and `App::effect_settings` (lighting and ray tracing) read it. The 3D
 resolution stays Automatic; the result only says how low dynamic resolution may go. A hand-set value
-always wins. 60 frames a second is the only target, and the settings are measured at one 3D
-resolution, where Automatic starts. The section is then played at the settings chosen as a race
+wins until the results page's *Use the benchmark's settings* (shown when there are any) takes out those
+of the settings the result names; the 3D resolution the player set stays. 60 frames a second is the
+only target, and the settings are measured at one 3D resolution, where Automatic starts. The section is then played at the settings chosen as a race
 runs, dynamic resolution working, until two passes agree (six at most). A device that cannot reach
 60 keeps the settings that measured as saving time, dynamic resolution may go down to 35% on it, and
 the result has the frame rate and the resolution it ran at. The phone's touch controls are not shown
-meanwhile; Android's back button stops the test. When a run ends the row opens a results page (the
-GPU, the target, 60 fps, the frame rate and 3D resolution of the last passes, whether 60 was out of
+meanwhile; Android's back button or switching to another app stops the test (the row then says
+Stopped). When a run ends the row opens a results page (the GPU, the target, 60 fps, the frame rate and 3D resolution of the last passes, whether 60 was out of
 reach, the frame time and what limits it, each ray tracing tier tried and its frame time, each
 Automatic setting it chose with Lighting & shading and Ray tracing, and dynamic resolution's
 lowest), and the game's log has a `Performance benchmark:` line with the same; the copy's own log
@@ -139,7 +140,8 @@ Gran Turismo 4's.
 - **The program's tables.** Gran Turismo 4's are values in our code (`sim/program_tables*`,
   SCUS-97328 v1.01's). `sim::Program` serves them by their v1.01 address on any Gran Turismo 4
   disc and checks the disc's own program against them once, logging what differs or is missing
-  (physics.md "Program tables"). Prologue's are values too (`sim/program_tables_prologue*`,
+  (physics.md "Program tables"). The online public test's own values are read from its program instead
+  (physics.md "The releases"); Spec II's disc runs the same program with a module of its own (formats/spec_ii.md). Prologue's are values too (`sim/program_tables_prologue*`,
   SCPS-15055 v1.01's), served on any Prologue disc and checked against its program once
   (formats/prologue.md "The program").
 - **The engine's GT3 tables** are never used: `sim::core_program` (the engine's `ProgramData`) holds Gran

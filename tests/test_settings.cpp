@@ -2,6 +2,7 @@
 // replaces, with the disc's own files.
 
 #include "test_framework.h"
+#include "vfs/vfs.h"
 
 #include "base/config.h"
 #include "base/file.h"
@@ -9,6 +10,7 @@
 #include "formats/png_writer.h"
 #include "formats/texture_pack.h"
 #include "gt4r/app/game_area.h"
+#include "gt4r/app/menu_face3d.h"
 #include "gt4r/app/menu_image_key.h"
 #include "gt4r/app/picture_shape.h"
 #include "gt4r/menu/picture_place.h"
@@ -77,6 +79,20 @@ TEST(settings_car_reflections) {
     CHECK(ini.get("video", "car_reflection_method") == std::optional<std::string>("auto"));
 }
 
+// At the console resolution a car covers the whole page. A smaller model and its cached
+// picture use the same pixels per page unit, even when the page is drawn into a fade texture.
+TEST(settings_menu_models_console_resolution) {
+    gt3r::render::DrawOptions o;
+    menu_face3d::set_console_size(o, {0, 0, 640, 480});
+    CHECK(o.fixed_width == 640 && o.fixed_height == 448);
+    menu_face3d::set_console_size(o, {80, 100, 320, 120});
+    CHECK(o.fixed_width == 320 && o.fixed_height == 112);
+    menu_face3d::set_console_size(o, {0, 0, 37.6f, 20});
+    CHECK(o.fixed_width == 38 && o.fixed_height == 19);
+    menu_face3d::set_console_size(o, {0, 0, 0.2f, 0.2f});
+    CHECK(o.fixed_width == 1 && o.fixed_height == 1);
+}
+
 // The car pages' stage pictures: Automatic unless the config says full or smaller; Automatic takes the smaller pictures (at most
 // 640 x 480, one sample) on phones and tablets alone.
 TEST(settings_menu_car_stage) {
@@ -97,6 +113,25 @@ TEST(settings_menu_car_stage) {
     Video{}.save(ini);
     CHECK(ini.get("video", "menu_car_stage") == std::optional<std::string>("auto"));
     CHECK(Video::load(ini) == Video{});
+}
+
+// Weather effects (a mod course's rain, lightning and darkness): Automatic, Full, Reduced or Off, written back as its word.
+TEST(settings_weather_effects) {
+    CHECK(Video{}.weather_effects == WeatherEffects::Automatic);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nweather_effects = reduced\n")).weather_effects == WeatherEffects::Reduced);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nweather_effects = Off\n")).weather_effects == WeatherEffects::Off);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nweather_effects = storm\n")).weather_effects == WeatherEffects::Automatic);
+    CHECK(gt3r::render::weather_effects_level(WeatherEffects::Automatic, false) == WeatherEffects::Full);
+    CHECK(gt3r::render::weather_effects_level(WeatherEffects::Automatic, true) == WeatherEffects::Reduced);
+    gt3r::IniDocument ini;
+    Video v;
+    v.weather_effects = WeatherEffects::Off;
+    v.save(ini);
+    CHECK(ini.get("video", "weather_effects") == std::optional<std::string>("off"));
+    CHECK(Video::load(gt3r::IniDocument::parse(ini.serialize())).weather_effects == WeatherEffects::Off);
+    CHECK(describe(v).find("weather_effects off") != std::string::npos);
+    Video{}.save(ini);
+    CHECK(ini.get("video", "weather_effects") == std::optional<std::string>("auto"));
 }
 
 // Stretch images to 16:9: Automatic unless the config says on or off.
@@ -136,6 +171,18 @@ TEST(settings_mod_squeezed_for_16_9) {
     for (int k = 0; k < 40; ++k) big_mixed.insert(big_mixed.end(), larger.begin(), larger.end());
     big_mixed.insert(big_mixed.end(), squeezed.begin(), squeezed.end());
     CHECK(!settings::squeezed_for_16_9(big_mixed)); // (20 of 1220)
+    // A registered pack's answer is kept in its mod's folder with its list: the pictures are read again only for another list.
+    gt3r::ModInfo mod;
+    mod.root = (dir / "mod").string();
+    std::filesystem::create_directories(dir / "mod");
+    mod.pcsx2_folder = (dir / "pack").string();
+    mod.pcsx2_pictures = squeezed;
+    CHECK(settings::mod_squeezed_for_16_9(mod));
+    CHECK(gt3r::host_path_exists(mod.root + "/" + settings::kSqueezedFile));
+    for (const auto& [name, path] : squeezed) std::filesystem::remove(path);
+    CHECK(settings::mod_squeezed_for_16_9(mod)); // (kept)
+    mod.pcsx2_pictures = larger;
+    CHECK(!settings::mod_squeezed_for_16_9(mod));
     std::filesystem::remove_all(dir);
 
     // Widening, a squeezed picture is drawn 4/3 wider about its middle (a text line's glyphs about the line's anchor); one a
@@ -217,9 +264,9 @@ TEST(settings_video_round_trip) {
     gt3r::IniDocument ini;
     Video v = Video::load(ini);
     CHECK(v == Video{});
-    CHECK_EQ(v.msaa, 4);
-    // The game's own car detail and draw distance unless the player asks for more.
-    CHECK(v.car_detail == CarDetail::Original);
+    CHECK(!v.msaa); // (automatic)
+    CHECK(!v.car_detail);
+    // The game's own draw distance unless the player asks for more.
     CHECK(v.draw_distance == DrawDistance::Original);
     v.save(ini);
     CHECK(ini.serialize().find("video") == std::string::npos);
@@ -239,13 +286,25 @@ TEST(settings_video_round_trip) {
     CHECK(Video::load(ini) == v);
     CHECK(Video::load(gt3r::IniDocument::parse(ini.serialize())) == v);
     // The log's words for it: config.ini's.
-    CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, dynamic_resolution on, "
+    CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, weather_effects auto, dynamic_resolution on, "
                                       "menu_models console, texture_packs off, car_detail high, generate_mod_lods on, draw_distance unlimited, showroom_wheels " + std::string(v.showroom_wheels ? "on" : "off") +
                                       ", aspect 4:3, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles"));
     // Back to the defaults: the same again (gamma's line goes).
     Video{}.save(ini);
     CHECK(Video::load(ini) == Video{});
     CHECK(!ini.get("video", "gamma"));
+    // Automatic and the same value chosen by hand are told apart, both ways: the performance benchmark's counts for the first alone.
+    {
+        gt3r::IniDocument c;
+        Video d;
+        d.msaa = 4, d.car_detail = CarDetail::Original;
+        d.save(c);
+        CHECK(c.get("video", "msaa").value_or("") == "4" && c.get("video", "car_detail").value_or("") == "original");
+        CHECK(Video::load(c) == d);
+        Video{}.save(c);
+        CHECK(c.get("video", "msaa").value_or("") == "auto" && c.get("video", "car_detail").value_or("") == "auto");
+        CHECK(Video::load(c) == Video{});
+    }
     // A hand-written file: other words, values out of range.
     const Video odd = Video::load(gt3r::IniDocument::parse("[video]\nmsaa = 6\nanisotropy = 100\nvsync = 0\nfullscreen = yes\nrender_scale = wide\naspect = 5:4\ngpu = 0\ngamma = 9\n"));
     CHECK_EQ(odd.msaa, 4);

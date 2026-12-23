@@ -124,12 +124,9 @@ void App::device_test_ready(std::function<void()> rewind) {
     device_runner_ = std::make_unique<dt::Runner>(std::move(search), device_test_file_, device_text_, GT4R_VERSION, unsafe,
                                                   [this, start, dynamic, ceiling](const dt::Values& values, bool as_game, bool low_floor) {
                                                       device_trying_ = values;
-                                                      // (no warm-up beside the search's blocks: what they draw is built as the variants are)
-                                                      gt4_pipelines_.stop();
                                                       gpu_->set_msaa(msaa());
                                                       gpu_->set_render_scale(start);
                                                       if (!as_game) return;
-                                                      gt4_pipelines_.start(*gpu_);
                                                       if (dynamic)
                                                           dynamic_.reset(ceiling, 0, start, low_floor ? gt3r::platform::kMinRenderScale : gt3r::render::DynamicScale::kMin);
                                                   });
@@ -203,7 +200,7 @@ void App::poll_device_test() {
     if (const dt::FileState* f = device_test_result()) {
         const dt::Result& r = *f->result;
         std::string values;
-        for (const auto& [k, v] : r.values) values += (values.empty() ? "" : ", ") + k + " " + v + (config_.get("video", k) ? " (set by hand: kept)" : "");
+        for (const auto& [k, v] : r.values) values += (values.empty() ? "" : ", ") + k + " " + v + (dt::set_by_hand(config_, k) ? " (set by hand: kept)" : "");
         LOG_INFO("Performance benchmark: %s, %.1f s, %d samples, %d final passes%s; %.1f ms a frame at %s (%s-bound)%s; %s", device_text_.c_str(),
                  f->seconds, r.samples, r.passes, r.varied ? " (the frame rate kept varying)" : "", r.frame_ms, settings::percent(r.ran_scale).c_str(),
                  r.gpu_bound ? "GPU" : "CPU", r.misses_60 ? ", 60 fps not reached with every setting lowered that helps" : "", values.c_str());
@@ -219,6 +216,7 @@ App::DeviceTestStatus App::device_test_status() const {
         s.running = true;
         break;
     case S::Failed: s.failed = true; break;
+    case S::Stopped: s.stopped = true; break;
     case S::Done:
     case S::Idle:
         if (f.status == dt::FileState::Status::Done && f.result && f.device == device_text_) {
@@ -240,30 +238,52 @@ std::string App::device_test_gpu() const {
     return colon == std::string::npos ? device_text_ : device_text_.substr(colon + 2);
 }
 
+int App::device_test_hand_set() const {
+    const dt::FileState* f = device_test_result();
+    return f ? dt::hand_set_count(config_, *f->result) : 0;
+}
+
+void App::use_device_result() {
+    const dt::FileState* f = device_test_result();
+    if (!f) return;
+    LOG_INFO("Performance benchmark: its settings in place of %d set by hand", device_test_hand_set());
+    dt::clear_hand_set(config_, *f->result);
+    const settings::Video now = settings::Video::load(config_);
+    video_.msaa = now.msaa, video_.car_detail = now.car_detail, video_.smoke_picture = now.smoke_picture;
+    save_config();
+    apply_device_result();
+}
+
 void App::load_device_result() {
     device_result_ = {};
     if (std::optional<gt3r::IniDocument> doc = gt3r::IniDocument::load(result_path(data_dir_))) device_result_ = dt::read_file(*doc);
 }
 
 std::optional<std::string> App::device_value(const std::string& key) const {
+    // (a benchmark run with its own settings: none of this device's Automatic choices)
+    if (benchmark_ && benchmark_->config().settings_profile == gt3r::benchmark::SettingsProfile::Canonical) return std::nullopt;
     if (device_testing()) {
         for (const auto& [k, v] : device_trying_)
             if (k == key) return v;
         return std::nullopt;
     }
-    if (config_.get("video", key)) return std::nullopt; // chosen by hand
+    if (dt::set_by_hand(config_, key)) return std::nullopt;
     return dt::result_value(device_result_, device_text_, key);
+}
+
+std::string App::automatic_value(const std::string& key, const std::string& otherwise) const {
+    return dt::result_value(device_result_, device_text_, key).value_or(otherwise);
 }
 
 int App::msaa() const {
     if (const auto v = device_value("msaa")) return std::clamp(std::atoi(v->c_str()), 1, 8);
-    return video_.msaa;
+    return video_.msaa.value_or(gt3r::platform::default_msaa(gt3r::platform::is_mobile()));
 }
 
 settings::CarDetail App::car_detail() const {
     if (const auto v = device_value("car_detail"))
         if (const auto d = gt3r::render::parse_car_detail(*v)) return *d;
-    return video_.car_detail;
+    return video_.car_detail.value_or(settings::CarDetail::Original);
 }
 
 race::ReplayEffectSettings App::effect_settings() const {
@@ -284,9 +304,7 @@ bool App::smaller_smoke() const {
 
 void App::apply_msaa(int samples) {
     if (!gpu_ || gpu_->msaa() == samples) return;
-    gt4_pipelines_.stop(); // (the sample count is part of every pipeline)
     gpu_->set_msaa(samples);
-    gt4_pipelines_.start(*gpu_);
 }
 
 // After a test: its choices take effect now (MSAA, dynamic resolution's lowest; car detail and the smoke's picture at the next picture;

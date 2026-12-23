@@ -89,6 +89,10 @@ void DriveCamera::step(const CarState& car, float h) {
     const float ep = wrap(car_pitch(car) - pitch_);
     pitch_rate_ += (20.0f * ep - 10.0f * pitch_rate_) * h;
     pitch_ = wrap(pitch_ + pitch_rate_ * h);
+    if (car.follow_given) { // (the simulation's own follower: the online public test's program, Spec II's)
+        heading_ = wrap(car_heading(car) - car.follow_heading), pitch_ = wrap(car_pitch(car) - car.follow_pitch);
+        heading_rate_ = heading_accel_ = pitch_rate_ = 0;
+    }
 
     // The in-car view's nod: three times the body's pitch against the road under it (the line
     // from the rear wheels' contacts to the front ones'), at most 3.5 degrees of it, on a spring
@@ -263,7 +267,7 @@ ViewPose DriveCamera::pose(const CarState& car, const Mat4& body, std::span<cons
         p.fov = m.zoom > 0.1f && std::isfinite(m.zoom) ? 2 * std::atan(1.0f / m.zoom) : kOnBoardAngle;
     }
     p.view = view_of(p.eye, right, up, ahead);
-    p.body_hidden = (m.flags & 2) == 0;
+    p.body_hidden = (m.flags & 2) == 0 || (spec_ii_ && look_back && mount >= kSpecBonnet);
     return p;
 }
 
@@ -306,13 +310,15 @@ ViewPose DriveCamera::custom_pose(const CarState& car, const Mat4& body, std::sp
         }
     }
     const RVec eye0 = driver_eye(mounts);
-    const RVec e = eye0 + spin.transform_point(c.mount == Mount::Hood ? gt3r::race::hood_camera_eye(hood, dims, c) - eye0 : c.offset);
+    const RVec e = eye0 + spin.transform_point(c.mount == Mount::Hood   ? gt3r::race::hood_camera_eye(hood, dims, c) - eye0
+                                             : c.mount == Mount::Roof ? gt3r::race::roof_camera_eye(hood, dims, c) - eye0
+                                                                      : c.offset);
     d = spin.transform_point(d), du = spin.transform_point(du);
     // Would the body block the view? The eye over the body's footprint and near it, the body behind it, looking back across
-    // it (local z is back).
+    // it (local z is back). (A roof camera's look back is over the roof, the way it was set up to see.)
     const RVec lo = hood.valid ? hood.bounds_min : shape.lo, hi = hood.valid ? hood.bounds_max : shape.hi;
     const bool over = e.x > lo.x - 0.1f && e.x < hi.x + 0.1f && e.z > lo.z - 0.1f && e.z < hi.z + 0.1f && e.y > lo.y - 0.5f && e.y < hi.y + 0.6f;
-    const bool blocks = over && e.z < hi.z - 0.3f && d.z > 0.2f;
+    const bool blocks = over && e.z < hi.z - 0.3f && d.z > 0.2f && c.mount != Mount::Roof;
     p.eye = origin + r * e.x + u * e.y - f * e.z;
     // Body roll (the car's mounts): the eye stays on the car while the view rolls with that share of the body's roll.
     if (c.mount != Mount::Follow) u = gt3r::race::roll_share_up(f, u, c.body_roll);

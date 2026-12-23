@@ -200,6 +200,7 @@ public:
     // coffee break's the kind's goal jingle), the cars and the course faded out over a second (0x391DC8).
     void license_result(int grade);
     void pause(bool paused);
+    bool paused() const { return paused_; }
     // A replay's music switched off and on (Circle: RaceBGM +0x34, 0x33C438): the piece waits.
     void set_music_on(bool on);
     // Ours: the music held whatever the replay's switch says (a video export without music); its piece waits as it does there.
@@ -261,6 +262,7 @@ private:
     std::vector<SoundListener> more_cameras_;
     bool helicopter_ = false, refueling_on_ = false, paused_ = false, music_held_ = false, music_muted_ = false, racing_ = false, started_ = false;
     float fade_ = 0, fade_target_ = 1, fade_step_ = 1.0f / 18.0f;
+    unsigned long long log_step_ = 0; // (GT4R_SOUND_LOG=players: the steps counted)
     RaceSong song_;       // the racing song last started
     RaceSong first_song_; // the race's first racing song (a replay plays it again)
     RaceSong replay_first_;                // the song a replay starts with (replay(): the first, or set_replay_song's)

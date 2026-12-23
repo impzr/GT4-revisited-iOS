@@ -152,6 +152,14 @@ constexpr int kWheelFaceSlot = 2;
 // (std::signbit); the others C0 = 1, C1 = +0, where the game takes the draw's factors.
 Bytes to_gtm1(ByteSpan mdls, ConvertStats* stats = nullptr, const Scene& scene = {});
 
+// A GTM1 block as a model set (the reverse of to_gtm1 for what both say alike): its programs, shapes (float vertex data,
+// the shape's scale 0 and no packed mark), materials and bounding spheres under this header, a model record per node
+// (+0x08 / +0x0C its sphere, +0x18 its program, no script entry points), its texture sets as one list behind them, no
+// script and no relocation list (+0x04 = the block's size, +0x08 = 0). For a block without paint sets or animators, its
+// texture sets at its end (the shared engine's gtm1_writer.h writes such a block for a model made in a 3D program);
+// others throw FormatError.
+Bytes from_gtm1(ByteSpan gtm1);
+
 // The set's draw of its models (all, or one) through the shared decoder.
 struct Options {
     int model = -1; // -1: every model
@@ -163,6 +171,11 @@ struct Options {
 gt3r::scene::Model build_model(ByteSpan mdls, const Options& opt = {}, const std::string& name = {});
 // The same with the shared decoder's own options (courses: its render-state and alpha-test handling).
 gt3r::scene::Model build_model(ByteSpan mdls, const gt3r::gtm1::Options& opt, const Scene& scene, const std::string& name);
+
+// A blended draw without a picture under the alpha test GREATER 0x7F with AFAIL RGB_ONLY (0x1C 06 7F, 0x2F 03) writes depth
+// only where its vertices are opaque: one whose vertices never are gets kNoDepthWrite, so the draws behind it show through
+// (the ten veils of Home's garageShadow.mdl, one behind another). For sets whose programs set that test.
+void soft_draws_write_no_depth(gt3r::scene::Model& m);
 
 // The same for several builds of a set under one scene (its levels of detail, its models, its lists of texture sets): the
 // set is converted once, and what the builds share of it decoded once. One thread's.

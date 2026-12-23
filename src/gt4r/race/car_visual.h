@@ -24,6 +24,7 @@
 #include "gt4r/formats/model/model_script.h"
 #include "render/gpu_model.h"
 #include "render/view3d.h"
+#include "formats/texture_pack.h"
 
 #include <array>
 #include <memory>
@@ -31,6 +32,8 @@
 #include <vector>
 
 namespace gt4r::race {
+
+struct ComputedColour; // car_liveries.h
 
 namespace render = gt3r::render;
 
@@ -115,6 +118,9 @@ public:
         // A fitted wheel's model set (wheel/lod/<label>, wheel/menu/<label>: a WHEEL row's label), drawn in place of the
         // car file's own wheel set (the same four models and texture sets). Empty: the car's own.
         ByteSpan wheel;
+        // A GLB `wheel`'s turning rim (a mod wheel's [wheel] race_blur: its face blurred), drawn while the wheel turns as a disc
+        // set's turning face is. Empty: the same rim turning.
+        ByteSpan wheel_blur;
         // Showroom wheels in races ([video] showroom_wheels, ours): the nearest level's wheels and tires are the showroom
         // model's (`showroom_car`, car/menu/<model>: its wheel set and tire sets), a fitted wheel's `showroom_wheel`
         // (wheel/menu/<label>) in place of its wheel set; the farther level keeps the race's. A fitted wheel without a
@@ -126,6 +132,8 @@ public:
         // The showroom rim keeps its own picture's colors (Developer tools' Car wheel texture choice, settings/wheel_choice.h); else it takes the race wheel's
         // (race/rim_texture_transfer.h).
         bool showroom_rim_own_colors = false;
+        // A mod wheel's .glb showroom rim takes the race rim's colors too (its .ini's race_texture = yes); else it keeps its own.
+        bool showroom_rim_race_texture = false;
         // The driver: a character file's set for a car without its own (driver_figure.h
         // character_driver_file). Empty: the car's own set alone / no figure.
         ByteSpan driver_set;
@@ -148,6 +156,14 @@ public:
         bool generate_mod_lods = false;
         // Work out the bonnet camera's seats from the body (hood_profile): a race's cars, which a custom camera may ride.
         bool hood_profile = false;
+        // A livery's pictures over `paint` (car_liveries.h): on the body, its far level (carried from the nearest,
+        // gt3r::livery_transfer), the wheels and the wing. Null: none.
+        std::shared_ptr<const gt3r::texture_pack::Pack> livery;
+        // A colour of a mod's (car_liveries.h): `paint` with its majority colour made this one (computed_pat). Null: none.
+        std::shared_ptr<const ComputedColour> computed;
+        // A race's light: every rim's highlight layers clamped (car_visual.cpp clamp_rim_highlights), the race's wheels, a
+        // fitted or mod .glb rim and the showroom wheels alike, not the menus' (whose light the layers were made for).
+        bool clamp_rim_highlights = false;
     };
     // `car_file`: car/lod/<model>; `pat`: the paint file next to it when the car file has none
     // inside. Throws FormatError.

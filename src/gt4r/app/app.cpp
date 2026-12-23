@@ -6,9 +6,12 @@
 #include "gt4r/app/presence.h"
 #include "gt4r/app/updates.h"
 
+#include "gt4r/formats/course/course_recipe.h"
 #include "gt4r/input/player_controls.h"
 #include "gt4r/menu/game.h"
+#include "gt4r/save/host_files.h"
 #include "gt4r/menu/program_tables.h"
+#include "gt4r/race/car_liveries.h"
 
 #include "app/button_prompts.h"
 #include "app/online_lobby.h"
@@ -17,6 +20,7 @@
 #include "base/flight_recorder.h"
 #include "base/log.h"
 #include "base/log_file.h"
+#include "base/profiler.h"
 #include "base/screen_stack.h"
 #include "formats/png_writer.h"
 #include "formats/texture_pack.h"
@@ -192,6 +196,14 @@ bool App::init(int argc, char** argv) {
         }
     for (std::string& a : arg_list) arg_ptrs.push_back(a.data());
     argc = int(arg_ptrs.size()), argv = arg_ptrs.data();
+    {
+        gt3r::Profiler& prof = gt3r::global_profiler();
+        prof.bind_current_thread();
+        if (const char* e = SDL_getenv("GT4R_PROFILE"); e && *e && std::strcmp(e, "0") != 0) {
+            prof.set_enabled(true);
+            profile_report_on_exit_ = true;
+        }
+    }
     device_test = device_test_args(arg_list); // (app/device_test.cpp: its scene in GT4R_RACE, before the run's mode is read)
 #ifdef SDL_PLATFORM_WINDOWS
     // Xbox pads through SDL's RAWINPUT driver, for their impulse triggers, unless [input] xbox_driver = xinput: SDL takes it
@@ -202,6 +214,14 @@ bool App::init(int argc, char** argv) {
     }
 #endif
     run_ = settings::RunMode::of(std::vector<std::string>(argv + std::min(argc, 1), argv + argc), [](const char* name) { return SDL_getenv(name); });
+    try {
+        if (auto cfg = BenchmarkSession::parse(std::vector<std::string>(argv + std::min(argc, 1), argv + argc)))
+            benchmark_ = std::make_unique<BenchmarkSession>(std::move(*cfg));
+    } catch (const std::exception& e) {
+        LOG_ERROR("Benchmark: %s", e.what());
+        return false;
+    }
+    if (benchmark_ && !benchmark_->config().explicit_pace) run_.pace = 0; // unpaced unless --pace was explicitly passed
     if (mobile) run_.windowless = false, run_.pace = 0; // (a phone's window is its screen, always shown and paced by it)
 #if GT3R_XR
     // A headset's controllers' pad reaches the game without the window's focus, which the headset has (the Quest's window is
@@ -225,7 +245,7 @@ bool App::init(int argc, char** argv) {
 #endif
     // (a scripted run's controllers are its own: none is opened)
     // (phones and tablets: the accelerometer, for tilt steering)
-    const SDL_InitFlags input_flags = run_.scripted ? SDL_InitFlags(0) : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | (mobile ? SDL_INIT_SENSOR : SDL_InitFlags(0));
+    const SDL_InitFlags input_flags = (run_.scripted || benchmark_) ? SDL_InitFlags(0) : SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | (mobile ? SDL_INIT_SENSOR : SDL_InitFlags(0));
     // (a recorded run opens no sound device: its sound is mixed a frame at a time into the recording, video_recorder.h)
     if (!SDL_Init(SDL_INIT_VIDEO | (run_.recording ? SDL_InitFlags(0) : SDL_INIT_AUDIO) | input_flags)) {
         LOG_ERROR("SDL_Init failed: %s", SDL_GetError());
@@ -234,7 +254,10 @@ bool App::init(int argc, char** argv) {
     if (const char* driver = SDL_GetCurrentAudioDriver()) LOG_INFO("Sound: SDL's %s driver", driver); // ("dummy": none)
     scripted_ = run_.scripted;
     // (the device test's copy: Esc and Android's back button stop it)
-    if (device_test)
+    if (benchmark_) {
+        SDL_SetEventFilter([](void*, SDL_Event* e) { return !settings::is_real_input(e->type); }, nullptr);
+        benchmark_->note_input_lock(input_flags == 0, true);
+    } else if (device_test)
         SDL_SetEventFilter([](void*, SDL_Event* e) {
             const bool stop = e->type == SDL_EVENT_KEY_DOWN && (e->key.scancode == SDL_SCANCODE_ESCAPE || e->key.scancode == SDL_SCANCODE_AC_BACK);
             if (stop) e->key.scancode = SDL_SCANCODE_AC_BACK;
@@ -244,6 +267,7 @@ bool App::init(int argc, char** argv) {
     data_dir_ = user_data_dir();
     SDL_CreateDirectory(data_dir_.c_str());
     SDL_CreateDirectory(mods_dir().c_str());
+    gt3r::delete_removed_mods(mods_dir()); // (what a game closed meanwhile left)
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = gt3r::IniDocument::load(config_path_)) config_ = std::move(*cfg);
     // iOS: the disc images and folders picked in the Files app's picker are readable again (their bookmarks), and those of the
@@ -255,6 +279,38 @@ bool App::init(int argc, char** argv) {
         if (restored) save_config();
     }
     LOG_INFO("%s %s (engine %s); user data: %s", kAppName, GT4R_VERSION, GT3R_VERSION, data_dir_.c_str());
+    if (benchmark_) {
+        const BenchmarkSession::Config& bc = benchmark_->config();
+        if (bc.settings_profile == gt3r::benchmark::SettingsProfile::Canonical) {
+            gt3r::benchmark::apply_canonical_profile(config_, bc.music_mode);
+            config_.set("video", "smoke_picture", "full");
+            config_.set("video", "menu_car_stage", "full");
+            config_.set("video", "car_reflection_method", "pixel");
+            config_.set("video", "scenery_sort", "off");
+            config_.set("video", "draw_distance", "original");
+            // GT4's own keys the engine's profile does not know: the same picture and sound on every machine.
+            config_.set("video", "ray_tracing", "off");
+            config_.set("video", "weather_effects", "full");
+            config_.set("video", "texture_packs", "off");
+            config_.set("video", "fps_resolution", "off");
+            config_.set("video", "menu_models", "screen");
+            config_.set("cameras", "race_views", "all");
+            config_.set("cameras", "in_car_shake", "on");
+            config_.set("audio", "voices", "");
+            config_.set("audio", "interpolation", "");
+            // The music (GT4's [music], not the engine profile's [options]): the game's own pieces from the list's start, or none.
+            if (bc.music_mode != gt3r::benchmark::MusicMode::Inherit) {
+                config_.set("music", "source", "game");
+                config_.set("music", "next_race", "");
+                config_.set("music", "race_song", "");
+                config_.set("music", "list_position", "");
+            }
+            if (bc.music_mode == gt3r::benchmark::MusicMode::Off) config_.set("audio", "music_volume", "0");
+        }
+        if (bc.msaa_override) config_.set("video", "msaa", bc.msaa);
+        if (bc.render_scale_override) config_.set("video", "render_scale", bc.render_scale);
+        if (!bc.renderer_override.empty()) config_.set("video", "gpu", bc.renderer_override == "0" ? "off" : bc.renderer_override);
+    }
     load_settings();
     if (mobile) video_.fullscreen = true; // (phones and tablets: the whole screen, without the system's bars)
 
@@ -280,7 +336,7 @@ bool App::init(int argc, char** argv) {
     }
     if (!run_.windowless) set_window_icon(window_);
     gt3r::render::GpuOptions gpu;
-    gpu.msaa = video_.msaa, gpu.anisotropy = video_.anisotropy, gpu.texture_compression = video_.texture_compression;
+    gpu.msaa = msaa(), gpu.anisotropy = video_.anisotropy, gpu.texture_compression = video_.texture_compression;
     gpu.scenery_sort = gt3r::render::scenery_sort_on(video_.scenery_sort, gt3r::platform::is_mobile());
     gpu.vsync = video_.vsync && !run_.windowless && !device_test;
     gpu.gles = video_.gpu == settings::Gpu::Gles || video_.gpu == settings::Gpu::GlesDriver;
@@ -316,7 +372,6 @@ bool App::init(int argc, char** argv) {
         if (!device_test && msaa() != gpu_->msaa()) gpu_->set_msaa(msaa());
         if (device_test) device_test_setup();
         gpu_->warm_pipelines();
-        gt4_pipelines_.start(*gpu_);
         prepare_rendering_passes();
         if (!run_.windowless) gt3r::platform::keep_composited(window_); // (macOS: no switching between the display's two ways of showing a full screen)
     } else {
@@ -346,7 +401,7 @@ bool App::init(int argc, char** argv) {
     if (const char* t = SDL_getenv("GT4R_TOUCH"); mobile || (t && *t == '1')) {
         touch_ui_ = true;
         touch_.load(config_);
-        place_touch_top(false);
+        touch_.controls().configure(place_touch_top(touch_.controls().config(), touch_top_));
         if (!mobile) touch_.controls().note_touch();
     }
 #if GT3R_XR
@@ -376,6 +431,11 @@ bool App::init(int argc, char** argv) {
         else if (a == "--sweep" && has_value) sweep_ = argv[++i];
         else if (a == "--sweep-out" && has_value) sweep_out_ = argv[++i];
         else if (a == "--pace" && has_value) ++i; // (run_)
+        else if ((a == "--benchmark" || a == "--benchmark-out" || a == "--benchmark-warmup" || a == "--benchmark-timeout" ||
+                  a == "--benchmark-settings" || a == "--benchmark-music" || a == "--msaa" || a == "--render-scale") &&
+                 has_value)
+            ++i; // (benchmark_)
+        else if (a == "--gles" || a == "--gles-driver" || a == "--no-gpu" || a == "--visible" || a == "--headless") {}
         else if ((a == "--device-test" || a == "--device-test-size" || a == "--device-test-at") && has_value) ++i; // (device_test_args)
         else if (a == "--env" && has_value) ++i;  // (args.txt's, taken above)
         else if (a == "--keys" && has_value) {
@@ -398,6 +458,12 @@ bool App::init(int argc, char** argv) {
     if (recorder_) apply_sound(); // (no music in a recording)
     if (disc_path.empty()) disc_path = config_.get("game", "disc").value_or("");
     if (!disc_path.empty()) last_error_ = open_disc(disc_path);
+    if (benchmark_) {
+        if (disc_ && (gpu_ || !use_gpu)) push(make_benchmark_race_screen(*this, benchmark_.get()));
+        else benchmark_->fail("benchmark needs a disc image"), quit_ = true;
+        last_ticks_ = start_ticks_ = SDL_GetTicksNS();
+        return true;
+    }
     if (device_test) { // the test's copy: its scene only
         if (disc_ && gpu_) device_test_scene(), push(make_race_screen(*this));
         else LOG_WARN("Device test: no disc or no 3D renderer"), quit_ = true;
@@ -442,6 +508,7 @@ bool App::init(int argc, char** argv) {
         // A launch with a disc and nothing else asked for: the game from power on, the home
         // screen under it ([game] start = hub: the home screen).
         else if (start_ == "game" || (start_.empty() && config_.get("game", "start").value_or("game") != "hub")) push(make_game_screen(*this));
+        show_disc_notice();
     } else push(make_setup_screen());
     // The update check and the Discord status: scripted runs reach neither unless asked (GT4R_UPDATE_CHECK=1, GT4R_DISCORD=1).
     const char* uc = SDL_getenv("GT4R_UPDATE_CHECK");
@@ -492,9 +559,13 @@ std::string App::open_disc(const std::string& path) {
     db_.reset(), db_tried_ = false;
     disc_ = std::move(disc);
     disc_->prepare_program(); // (on a thread: the menus and the races read its tables)
+    if (!own_games_folder(disc_->info()).empty()) host::make_dirs(games_dir());
     vfs_ = std::make_unique<gt3r::Vfs>(&disc_->volume());
     vfs_->set_wheel_dirs({"wheel/lod/", "wheel/menu/"}); // (mod wheels' rims served where the disc keeps its: formats/db/mod_wheels.h)
+    vfs_->set_course_recipes(course::mod_course_recipes(&disc_->volume())); // (the mods' course recipes at crs/<label>: formats/course/course_recipe.h)
     vfs_->scan_mods(mods_dir(), &config_);
+    apply_mod_shaders(); // (compiled on a thread: the Building shaders page counts them)
+    pcsx2_relister_.start(*vfs_);
     gt3r::ui_font::set_borrowed_font(disc_letters(*vfs_, disc_->info().language));
     use_texture_packs();
     // Remembered as an absolute path, so a launch from another folder finds it.
@@ -536,6 +607,7 @@ db::SpecDb* App::db() {
                 } catch (const std::exception& e) {
                     LOG_WARN("Car makers: %s", e.what());
                 }
+            gt3r::race::set_custom_paints(race::load_car_liveries(*db_, *vfs)); // (the mods' liveries: by the cars' paints)
         } catch (const std::exception& e) {
             LOG_WARN("Car database: %s", e.what());
         }
@@ -544,7 +616,7 @@ db::SpecDb* App::db() {
 }
 
 void App::save_config() {
-    if (device_testing()) return; // (the test's copy changes settings for its samples only)
+    if (device_testing() || benchmark_) return; // (the test's copy / benchmark changes settings in memory only)
     if (!config_.save(config_path_)) LOG_WARN("Could not save %s", config_path_.c_str());
 }
 
@@ -740,6 +812,7 @@ SDL_AppResult App::iterate() {
         }
     }
     frame_time_ns_ += Uint64(dt * 1e9);
+    gt3r::global_profiler().begin_frame();
     if (sound_) sound_->update();
     // A frame that came long after the last one ended: the time went outside the frame's work.
     if (end_ticks_ && double(now - end_ticks_) / 1e6 > 250) LOG_WARN("Frame %d: %.0f ms between frames", frame_, double(now - end_ticks_) / 1e6);
@@ -755,11 +828,13 @@ SDL_AppResult App::iterate() {
         if (last_error_.empty()) {
             push(make_hub_screen());
             if (config_.get("game", "start").value_or("game") != "hub") push(make_game_screen(*this)); // the game from power on
+            show_disc_notice();
         }
     }
 
     apply_screen_changes();
     updates().poll(*this);
+    if (vfs_ && pcsx2_relister_.finish(*vfs_)) use_texture_packs(); // (a registered pack's pictures changed)
     music_.poll();
     // (the song a run ended on, for the next run's [music] next_race = same, and the next start's)
     if (const std::string last = music_.last_song().text(); !last.empty() && last != config_.get("music", "race_song").value_or("")) {
@@ -772,10 +847,14 @@ SDL_AppResult App::iterate() {
     const bool modal = updates().modal(); // the update dialog takes the menu input
     if (touch_ui_) { // (player 1's pad from the on-screen controls, under what a script presses)
         const Screen* top = screens_.empty() ? nullptr : screens_.back().get();
-        if (const bool row = top && !modal && top->touch_top_row(); row != touch_top_row_) place_touch_top(row);
+        const TouchTop buttons = top && !modal ? top->touch_top(touch_.controls()) : TouchTop{};
+        if (buttons != touch_top_) {
+            touch_top_ = buttons;
+            touch_.controls().configure(place_touch_top(touch_config(), buttons));
+        }
         touch_.controls().set_extra_button(!modal && top && top->touch_nitrous() ? int(input::kNitrousControl) : -1, "NOS");
         touch_.controls().set_switches(!modal && top ? top->touch_switches() : gt3r::TouchSwitches{});
-        touch_.update(dt, modal || !top || device_testing() ? gt3r::TouchLayout::None : top->touch_layout(), !modal && top && top->touch_fades(), *input_);
+        touch_.update(dt, modal || !top || shader_wait_.active() || device_testing() ? gt3r::TouchLayout::None : top->touch_layout(), !modal && top && top->touch_fades(), *input_);
     }
     gt3r::PadState scripted = scripted_keys();
     if (back_pressed_) { // (Android's back button, this frame only)
@@ -842,8 +921,17 @@ SDL_AppResult App::iterate() {
             }
         menu_.update(pad, dt);
     }
-    if (modal) updates().dialog_update(*this);
-    else if (!screens_.empty()) screens_.back()->update(*this, dt);
+    const Uint64 update_start = SDL_GetTicksNS();
+    {
+        PROFILE_SCOPE("Update", "Update");
+        if (modal) updates().dialog_update(*this);
+        else if (Screen* top = screens_.empty() ? nullptr : screens_.back().get()) {
+            const bool holds = (!scripted_ && !device_testing() && !benchmark_) || gt3r::ShaderWait::test_delay_ms() > 0;
+            const bool held = gpu_ && shader_wait_.frame(holds && disc_, gpu_->warm_progress(), menu_, dt);
+            if (!held) top->update(*this, dt);
+        }
+    }
+    const Uint64 update_end = SDL_GetTicksNS();
     apply_screen_changes();
     if (screens_.empty()) quit_ = true;
 
@@ -855,16 +943,21 @@ SDL_AppResult App::iterate() {
             LOG_INFO("Display cutout %d,%d,%d,%d px, corner radius %d px", display_insets_->left, display_insets_->top, display_insets_->right,
                      display_insets_->bottom, display_insets_->corner_radius);
     }
-    const bool game = !screens_.empty() && screens_.back()->follows_aspect();
+    const bool held = shader_wait_.active(); // (the screen on top waits behind the "Building shaders" page)
+    const bool game = !held && !screens_.empty() && screens_.back()->follows_aspect();
 #if GT3R_XR
     if (xr_) SDL_SetRenderTarget(renderer_, xr_->canvas()); // (the frame goes into the headset's canvas)
 #endif
     layout_ui(game, game && screens_.back()->view_fills_narrow());
     Ui::set_prompts(gt3r::button_prompts(*input_, touch_ui_ && touch_.controls().visible(), touch_ui_)); // "{Cross}" in the hints
+    const Uint64 render_start = SDL_GetTicksNS();
+    std::optional<gt3r::ProfileScope> render_scope;
+    render_scope.emplace("Render", "Render");
     begin_gamma_frame();
     ui_->clear();
     back_button_ = {}; // (the page draws it again: page_header)
-    if (!screens_.empty()) screens_.back()->render(*this, *ui_);
+    if (held) shader_wait_.render(*ui_, touch_ui_);
+    else if (!screens_.empty()) screens_.back()->render(*this, *ui_);
     draw_parting();
     updates().dialog_render(*ui_); // (centered on whatever width the screen below laid out)
     if (touch_ui_) {
@@ -907,23 +1000,30 @@ SDL_AppResult App::iterate() {
         save_screenshot(path);
     }
     if (gamma_frame_) gamma_pass_->end(video_.gamma); // (after the pictures: they keep the game's own colors)
+    const Uint64 render_end = SDL_GetTicksNS();
+    render_scope.reset();
     const Uint64 before_present = SDL_GetTicksNS();
     // (The device test's copy: its frames overlap as the game's, their GPU times from fences (GpuContext::time_frames); without
     // them (OpenGL ES) it reads each frame back before showing it, a phone's too, the wait the GPU's time.)
     const bool read_back = run_.windowless || (device_testing() && !(gpu_ && gpu_->timing_frames()));
-    if (read_back) {
-        // Nothing is presented: the display would hold the frames back (or, asleep, not give a picture to draw into). Reading a
-        // pixel back instead has what the frame drew drawn and waits for it, so frames do not pile up. (The middle's: inside the
-        // game's picture whatever its shape; a viewport without it has all of itself read.)
-        int pw = 0, ph = 0;
-        SDL_GetRenderOutputSize(renderer_, &pw, &ph);
-        const SDL_Rect pixel{pw / 2, ph / 2, 1, 1};
-        SDL_Surface* read = SDL_RenderReadPixels(renderer_, &pixel);
-        SDL_DestroySurface(read ? read : SDL_RenderReadPixels(renderer_, nullptr));
-        gpu_wait_ms_ = double(SDL_GetTicksNS() - before_present) / 1e6;
+    {
+        PROFILE_SCOPE("Present", "Present");
+        if (read_back) {
+            // Nothing is presented: the display would hold the frames back (or, asleep, not give a picture to draw into). Reading a
+            // pixel back instead has what the frame drew drawn and waits for it, so frames do not pile up. (The middle's: inside the
+            // game's picture whatever its shape; a viewport without it has all of itself read.)
+            int pw = 0, ph = 0;
+            SDL_GetRenderOutputSize(renderer_, &pw, &ph);
+            const SDL_Rect pixel{pw / 2, ph / 2, 1, 1};
+            SDL_Surface* read = SDL_RenderReadPixels(renderer_, &pixel);
+            SDL_DestroySurface(read ? read : SDL_RenderReadPixels(renderer_, nullptr));
+            gpu_wait_ms_ = double(SDL_GetTicksNS() - before_present) / 1e6;
+        }
+        if (!run_.windowless) SDL_RenderPresent(renderer_);
+        if (gpu_) gpu_->frame_presented();
     }
-    if (!run_.windowless) SDL_RenderPresent(renderer_);
-    if (gpu_) gpu_->frame_presented();
+    gt3r::global_profiler().end_frame();
+    const double present_ms = double(SDL_GetTicksNS() - before_present) / 1e6;
     if (device_testing()) {
         device_test_frame(double(before_present - now) / 1e6, gpu_wait_ms_);
         device_test_scale(wall_ms, double(SDL_GetTicksNS() - before_present) / 1e6);
@@ -943,51 +1043,28 @@ SDL_AppResult App::iterate() {
     // resolution does. One of them at a time judges the frames.
     // (Neither while a video export runs, its frames as slow as its renders make them (set_unpaced): the video has its own size,
     // its renders every car's nearest model; both carry on afterwards from where they were.)
-    const bool judged = !unpaced_ && unjudged_frames_ == 0;
-    if (!unpaced_ && unjudged_frames_ > 0) --unjudged_frames_;
+    const bool judged = !unpaced_ && !benchmark_ && unjudged_frames_ == 0;
+    if (!unpaced_ && !benchmark_ && unjudged_frames_ > 0) --unjudged_frames_;
     const size_t detail_was = detail_.budget();
     if (judged) detail_.frame(wall_ms);
     if (detail_.budget() != detail_was) LOG_INFO("Car detail: %zu triangles a picture (%.1f FPS)", detail_.budget(), fps_shown_);
     // (The menus hold it: their 3D is light, and their slow frames are loads and scripts a smaller picture would not help.)
-    if (const double ms = detail_.for_resolution(wall_ms); dynamic_on_ && judged && ms >= 0 && (screens_.empty() || !screens_.back()->holds_dynamic_resolution()))
+    if (const double ms = detail_.for_resolution(wall_ms); dynamic_on_ && judged && ms >= 0 && !held && (screens_.empty() || !screens_.back()->holds_dynamic_resolution()))
         if (const float s = dynamic_.frame(ms, double(SDL_GetTicksNS() - before_present) / 1e6); s != gpu_->render_scale()) {
             LOG_INFO("Dynamic resolution: %d %%", int(std::lround(s * 100)));
             if (s > gpu_->render_scale()) detail_.resolution_went_up();
             gpu_->set_render_scale(s);
         }
     end_ticks_ = SDL_GetTicksNS();
+    if (benchmark_) {
+        benchmark_->note_frame(now, end_ticks_, double(end_ticks_ - now) / 1e6, double(update_end - update_start) / 1e6,
+                               double(render_end - render_start) / 1e6, present_ms, gpu_ ? gpu_->render_scale() : 0.0f);
+        if (benchmark_->check_timeout(end_ticks_)) quit_ = true;
+    }
     if (double(end_ticks_ - before_present) / 1e6 > 250) LOG_WARN("Frame %d: presenting took %.0f ms", frame_, double(end_ticks_ - before_present) / 1e6);
     if (double(before_present - now) / 1e6 > 250) LOG_WARN("Frame %d: its work took %.0f ms", frame_, double(before_present - now) / 1e6);
+    if (quit_ && benchmark_ && !benchmark_->valid()) return SDL_APP_FAILURE; // (the result is still written: shutdown)
     return quit_ ? SDL_APP_SUCCESS : SDL_APP_CONTINUE;
-}
-
-void App::place_touch_top(bool row) {
-    // Over the game's menus Select and Start go under L1 and R1, at the screen's sides, not over the middle of the page's top
-    // (the shared engine's place for them). Over a race's display all four make one row at the top's middle (the display's
-    // place and lap at the left corner, the best and last laps at the right). A place the player gave one in [touch] stays theirs.
-    touch_top_row_ = row;
-    gt3r::TouchConfig tc = touch_.controls().config();
-    struct Top {
-        const char* key;
-        float row_x; // the row's: from the middle, in the button's 40 x 20 units
-    };
-    for (const Top& t : {Top{"menu.l1", -66}, Top{"menu.select", -22}, Top{"menu.start", 22}, Top{"menu.r1", 66}}) {
-        if (config_.get("touch", t.key)) continue;
-        const bool side = std::string_view(t.key) == "menu.select" || std::string_view(t.key) == "menu.start";
-        gt3r::TouchPlacement p = tc.placement(t.key);
-        if (row) {
-            p.ax = gt3r::TouchPlacement::AnchorX::Centre, p.ay = gt3r::TouchPlacement::AnchorY::Top;
-            p.x = t.row_x * tc.size, p.y = 10 * tc.size;
-        } else if (side) {
-            p.ax = std::string_view(t.key) == "menu.select" ? gt3r::TouchPlacement::AnchorX::Left : gt3r::TouchPlacement::AnchorX::Right;
-            p.ay = gt3r::TouchPlacement::AnchorY::Top;
-            p.x = 20 * tc.size, p.y = 36 * tc.size; // (L1 and R1 are 40 x 20 at the corners)
-        } else {
-            p = gt3r::TouchPlacement{}; // (L1 and R1: the engine's corners)
-        }
-        tc.set_placement(t.key, p);
-    }
-    touch_.controls().configure(tc);
 }
 
 bool App::screen_takes_touch(const SDL_Event& local) const {
@@ -998,7 +1075,10 @@ bool App::screen_takes_touch(const SDL_Event& local) const {
 }
 
 SDL_AppResult App::event(const SDL_Event& e) {
-    if (e.type == SDL_EVENT_QUIT) return SDL_APP_SUCCESS;
+    if (e.type == SDL_EVENT_QUIT) {
+        if (!screens_.empty()) screens_.back()->on_quit(*this);
+        return SDL_APP_SUCCESS;
+    }
     // Android's back button: not a key of the controls (where it would be Triangle, a race's reverse too, held as long as the system
     // holds it), but one press of the button the top screen gives it (Screen::back_is_start), taken in iterate().
     if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.scancode == SDL_SCANCODE_AC_BACK) {
@@ -1044,6 +1124,11 @@ SDL_AppResult App::event(const SDL_Event& e) {
     // Songs copied in while the game was away (the Files app on phones), music access allowed or taken back meanwhile; no songs
     // measured while a phone's game is in the background.
     if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) follow_music_folder(true);
+    // The device test's copy left for another app: the test is over (Android ends its activity, perhaps without a quit).
+    if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND && device_runner_ && !device_runner_->done()) {
+        device_runner_->stop();
+        return SDL_APP_SUCCESS;
+    }
     if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND) gt3r::flight_recorder::record("app", "background");
     else if (e.type == SDL_EVENT_DID_ENTER_FOREGROUND) gt3r::flight_recorder::record("app", "foreground");
     else if (e.type == SDL_EVENT_TERMINATING) gt3r::flight_recorder::record("app", "terminating");
@@ -1058,8 +1143,13 @@ SDL_AppResult App::event(const SDL_Event& e) {
     if (touch_ui_ && !screen_takes_touch(local) && touch_.event(local, ui_ ? ui_->touch_first() : kNone))
         return SDL_APP_CONTINUE; // a finger on the on-screen controls
     if (!scripted_) pointer_.event(local); // (a scripted run's mouse is its script's)
-    if (!screens_.empty()) screens_.back()->on_event(*this, local);
+    screen_event(local);
     return SDL_APP_CONTINUE;
+}
+
+void App::screen_event(const SDL_Event& e) {
+    if (shader_wait_.active()) shader_wait_.on_event(e);
+    else if (!screens_.empty()) screens_.back()->on_event(*this, e);
 }
 
 void App::save_screenshot(const std::string& path) {
@@ -1098,6 +1188,9 @@ void App::write_stats(double frame_ms) {
 
 void App::shutdown() {
     gt3r::flight_recorder::record("app", "shutdown");
+    if (benchmark_ && !benchmark_->write_result(*this)) LOG_ERROR("Benchmark: could not write %s", benchmark_->config().output_path.c_str());
+    if (profile_report_on_exit_ && gt3r::global_profiler().frame_count() > 0)
+        LOG_INFO("\n%s", gt3r::global_profiler().format_report().c_str());
     discord_status().shutdown(); // clears the Discord status
     // The device test's copy ended before its result (the player closed it): a stop, not a failure.
     if (device_runner_ && !device_runner_->done()) device_runner_->stop();
@@ -1123,7 +1216,6 @@ void App::shutdown() {
 #if GT3R_XR
     xr_.reset(); // (its canvases and swapchains before the renderer and the device)
 #endif
-    gt4_pipelines_.stop();
     if (gpu_) gpu_.reset(); // (its renderer goes with it)
     else if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);

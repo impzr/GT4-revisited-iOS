@@ -5,6 +5,7 @@
 // docs/formats/database.md.
 
 #include "gt4r/base/types.h"
+#include "formats/course/course_weather.h"
 
 #include <functional>
 #include <map>
@@ -109,6 +110,11 @@ public:
     SpecDb(Reader read, const Lister& list, std::string language = "american");
 
     const std::string& folder() const { return folder_; } // "specdb/GT4_US2560/"
+    // The language the names are read in: the one asked for, else (a set without its CAR_NAME_<language>) the set's Japanese
+    // ones, as the program (0x303968 in SCUS-97436 looks it up in its list, japanese and american, and takes the list's first
+    // when it is not there). Gran Turismo 4 Spec II's menus are in five languages; its names, in either table, are English.
+    const std::string& language() const { return language_; }
+    std::string names_of(const std::string& language) const;
     // Gran Turismo 4 Prologue's set, read in Gran Turismo 4's layout (specdb_prologue.h).
     bool prologue() const { return prologue_; }
     std::vector<std::string> table_names() const { return names_; }
@@ -120,6 +126,8 @@ public:
     // Whether the disc (with the mods' files) has a file at `path`.
     bool has_file(const std::string& path) const { return read_(path).has_value(); }
 
+    // The name of the files of a car whose paints are rows `group` of VARIATION<language> (car/lod/<name>); empty when there are none.
+    std::string paint_model(const std::string& language, u32 group);
     std::vector<CarEntry> cars();
     // The row of table `table_id` among the parts a car has as sold (DEFAULT_PARTS, the row
     // labelled "df_pt_<car label>": pairs of u32 row id, u32 table id); nullopt when it has none.
@@ -139,6 +147,20 @@ public:
     };
     bool car_wheels(const std::string& car_label, WheelLayout& out);
     std::vector<CourseEntry> courses();
+    // The mods' courses (docs/PLAYING.md "Mod courses"): each enabled mod's courses/<label>.ini, the files the reader lists
+    // (gt3r::Vfs::kModCarsList). A course the set takes is a COURSE label numbered by its label (mod_row_id), with its base course's
+    // row (a recipe's `base` by its label, else the disc's first row) with its own surface at +0x10
+    // (course::mod_course_surface); its name stands in courses(). Its course file is crs/<label> as the reader has it
+    // (a recipe's: course_recipe.h). One whose label the disc has, or whose INI is wrong, is left out with its error.
+    // Its [weather] (the shared engine's course_weather.h) is kept here, beside the course file, not in it.
+    struct ModCourse {
+        std::string label, name, mod, file, error;
+        u32 id = 0; // its COURSE row; 0: left out
+        gt3r::course::CourseWeather weather;
+    };
+    const std::vector<ModCourse>& mod_courses();
+    // A course's weather: a loaded mod course's [weather], none for the disc's courses.
+    gt3r::course::CourseWeather course_weather(const std::string& label);
 
     // The mods' cars (mod_cars.h): the cars of the files the reader lists (gt3r::Vfs::kModCarsList), worked out when the first
     // table, label list or pool is read and added to each as it is. `makers` (menu::ProgramTables::makers) match a car's
@@ -198,6 +220,12 @@ private:
     std::unique_ptr<ModCars> mods_;
     std::unique_ptr<ModMakers> makers_of_mods_;
     std::unique_ptr<ModWheels> wheels_;
+    std::vector<ModCourse> mod_courses_;
+    bool courses_ready_ = false; // mod_courses_ worked out: each COURSE table and label list read gets them
+    std::vector<std::pair<u32, Bytes>> mod_course_rows_;
+    void read_mod_courses(std::string_view list);
+    void extend_courses(const std::string& name, Table& t) const;
+    void extend_courses(const std::string& name, Labels& l) const;
     std::unique_ptr<ModEvents> events_;
     void read_mod_makers(bool more);
     std::string dealer_lists_;
