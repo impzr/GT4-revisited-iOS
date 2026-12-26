@@ -634,7 +634,7 @@ private:
     // The disc's variants of each car, named after a race that fields them (the menus' titles).
     void index_versions(App& app) {
         std::map<std::string, std::string> titles = game_menu_titles(*app.vfs(), app.language());
-        add_mod_event_titles(titles, data_->catalog, db_);
+        add_mod_event_titles(titles, data_->catalog, db_, app.language());
         std::map<std::string, std::string> where; // variant -> a series title
         for (const game::RaceSeries& sr : data_->catalog.series) {
             auto t = titles.find(sr.page);
@@ -834,7 +834,7 @@ private:
         for (size_t i = 0; i < events_.size(); ++i) {
             const data::ModEventDef& d = events_[i];
             const std::string races = std::to_string(d.races.size()) + (d.races.size() == 1 ? " race" : " races");
-            rows.push_back(action_row(d.title, d.championship ? "Championship, " + races : races,
+            rows.push_back(action_row(data::mod_event_title(d, app.language()), d.championship ? "Championship, " + races : races,
                                       "{Cross}: edit   In GT Mode: " + league_title(league_on_disc(d.league)),
                                       [this, &app, i] { edit_event(app, i); }, kLeftX, y));
         }
@@ -1466,6 +1466,14 @@ private:
         armed_ = false;
     }
 
+    // A new race: the first course, 3 laps, the event's field (the struct's defaults). Named fields, as a brace list
+    // shifts when ModEventRace gains a member (the point-to-point fields took the old list's -1 as section_start).
+    data::ModEventRace new_race() const {
+        data::ModEventRace r;
+        r.course = courses_.front().label;
+        return r;
+    }
+
     void new_event(App& app) {
         ed_ = data::ModEventDef{};
         ed_.title = "My event " + std::to_string(events_.size() + 1);
@@ -1473,7 +1481,7 @@ private:
         ed_.prizes = {5000, 3000, 2000, 1000, 500, 250};
         for (u32& p : ed_.prizes) p = std::min(p, max_prize_);
         ed_.bonus = std::min<u32>(10000, max_bonus_);
-        ed_.races.push_back({courses_.front().label, 3, {}, -1});
+        ed_.races.push_back(new_race());
         for (const PickerCourse& c : courses_)
             if (c.label == "trialmt") ed_.races.front().course = c.label;
         // Its opponents to start with: the pool of the league's first race (the disc's own cars for it).
@@ -1504,7 +1512,7 @@ private:
         std::erase_if(ed_.races, [this](const data::ModEventRace& r) {
             return std::none_of(courses_.begin(), courses_.end(), [&](const PickerCourse& c) { return c.label == r.course; });
         });
-        if (ed_.races.empty()) ed_.races.push_back({courses_.front().label, 3, {}, -1});
+        if (ed_.races.empty()) ed_.races.push_back(new_race());
         dirty_ = false;
         go(Page::Event);
         picker_sound(app, "ok");
@@ -2108,7 +2116,7 @@ private:
         float y = kTopY;
         if (!d.races.empty()) art_.course_still(app, d.races.front().course, SDL_FRect{x, y, w, 110}, true);
         y += 116;
-        ui.text(x, y, Ui::clip(d.title, w), colors::kAccent), y += 14;
+        ui.text(x, y, Ui::clip(data::mod_event_title(d, app.language()), w), colors::kAccent), y += 14;
         auto line = [&](std::string label, const std::string& value) {
             for (const std::string& l : Ui::wrap(value, w - 76)) {
                 ui.text(x, y, label, colors::kDim);
@@ -2117,7 +2125,7 @@ private:
                 label.clear();
             }
         };
-        if (!d.description.empty()) line("About", d.description);
+        if (const auto& about = data::mod_event_description(d, app.language()); !about.empty()) line("About", about);
         line("GT Mode", league_title(league_on_disc(d.league)));
         line("Format", d.championship ? "Championship" : "Single races");
         std::string races;

@@ -1394,26 +1394,73 @@ TEST(net_online_car_extra_wire) {
     game::OnlineCarExtra e;
     std::optional<game::OnlineCarExtra> d = game::decode_online_car_extra(game::encode_online_car_extra(e));
     CHECK(d && *d == e);
-    e.wheel = "mesh_racer";
-    e.wheel_package = std::string(64, 'b');
-    e.wheel_package_size = 123456;
-    d = game::decode_online_car_extra(game::encode_online_car_extra(e));
-    CHECK(d && *d == e);
-    Bytes later = game::encode_online_car_extra(e);
-    later.push_back(42); // a later game's additions
-    CHECK(game::decode_online_car_extra(later).has_value());
-    // Malformed: truncated, another version, a bad label or hash, a package without a wheel or size.
+    CHECK(game::encode_online_car_extra(e) == (Bytes{1, 0, 0, 0, 0, 0, 0}));
+    // The literal v1 writer and reader see the same first wheel, even with a second offer.
+    const game::WheelOffer front{"mesh_racer", std::string(64, 'b'), 123456};
+    const game::WheelOffer rear{"wide_rim", std::string(64, 'c'), 654321};
+    net::Writer legacy;
+    legacy.u8_(1);
+    legacy.str(front.label);
+    legacy.str(front.hash);
+    legacy.u32_(front.size);
+    e.wheels.push_back(front);
+    CHECK(game::encode_online_car_extra(e) == legacy.data);
+    CHECK(game::decode_online_car_extra(legacy.data) == e);
+    e.wheels.push_back(rear);
     const Bytes b = game::encode_online_car_extra(e);
-    CHECK(!game::decode_online_car_extra(ByteSpan(b.data(), b.size() - 2)));
+    CHECK(b.size() <= 512 && game::decode_online_car_extra(b) == e);
+    net::Reader old(b);
+    CHECK(old.u8_() == 1 && old.str() == front.label && old.str() == front.hash && old.u32_() == front.size && old.ok());
+    CHECK(old.remaining() > 0);
+    Bytes later = legacy.data;
+    later.push_back(42);
+    CHECK(game::decode_online_car_extra(later).has_value());
+    for (size_t n = 0; n < b.size(); ++n)
+        if (n != legacy.data.size()) CHECK(!game::decode_online_car_extra(ByteSpan(b.data(), n)));
     Bytes v = b;
     v[0] = 2;
     CHECK(!game::decode_online_car_extra(v));
-    for (auto bad : {+[](game::OnlineCarExtra& x) { x.wheel = "../x"; }, +[](game::OnlineCarExtra& x) { x.wheel_package = "zz"; },
-                     +[](game::OnlineCarExtra& x) { x.wheel.clear(); }, +[](game::OnlineCarExtra& x) { x.wheel_package_size = 0; }}) {
-        game::OnlineCarExtra x = e;
-        bad(x);
-        CHECK(!game::decode_online_car_extra(game::encode_online_car_extra(x)));
+    for (size_t i : {0, 1}) {
+        for (auto bad : {+[](game::WheelOffer& x) { x.label = "../x"; }, +[](game::WheelOffer& x) { x.hash = "zz"; },
+                         +[](game::WheelOffer& x) { x.label.clear(); }, +[](game::WheelOffer& x) { x.size = 0; },
+                         +[](game::WheelOffer& x) { x.size = (32u << 20) + 1; }}) {
+            game::OnlineCarExtra x = e;
+            bad(x.wheels[i]);
+            CHECK(!game::decode_online_car_extra(game::encode_online_car_extra(x)));
+        }
     }
+    e.wheels[1].hash = front.hash;
+    CHECK(!game::decode_online_car_extra(game::encode_online_car_extra(e)));
+    e.wheels[1] = {front.label, rear.hash, rear.size};
+    CHECK(!game::decode_online_car_extra(game::encode_online_car_extra(e)));
+}
+
+TEST(net_car_extra_both_rims) {
+    FakeClock clock;
+    net::Session host, owner, guest;
+    if (!three(host, owner, guest)) SKIP("no UDP sockets here");
+    const Bytes front(1024, 7), rear(2048, 9);
+    const auto a = sha256_hex(front), b = sha256_hex(rear);
+    owner.offer_package(a, front);
+    owner.offer_package(b, rear);
+    game::OnlineCarExtra e{{{"front", a, u32(front.size())}, {"rear", b, u32(rear.size())}}};
+    owner.set_car_extra(game::encode_online_car_extra(e));
+    const bool offered = pump({&host, &owner, &guest}, [&] { return guest.car_extra(1) != nullptr; });
+    CHECK(offered);
+    if (!offered) return;
+    const auto received = game::decode_online_car_extra(*guest.car_extra(1));
+    CHECK(received == e);
+    if (!received) return;
+    for (const auto& w : received->wheels) guest.request_package(w.hash, 1);
+    // The host says yes during the relay for one wheel, after the relay for the other.
+    CHECK(pump({&host, &guest}, [&] { return host.download(a) != nullptr; }));
+    host.request_package(a, 1);
+    CHECK(pump({&host, &owner, &guest}, [&] {
+        return guest.download(a) && guest.download(a)->done && guest.download(b) && guest.download(b)->done;
+    }));
+    CHECK(guest.take_package(a) == front && guest.take_package(b) == rear);
+    host.request_package(b, 1);
+    CHECK(host.take_package(a) == front && host.take_package(b) == rear);
 }
 
 TEST(net_garage_car_spec_disc) {
@@ -1503,7 +1550,7 @@ TEST(net_mod_package_structure) {
     { game::ModPackage m = p; m.files[0].path = "cars/other_car.ini"; rejects(m, "definition for another label"); }
     { game::ModPackage m = p; m.files.erase(m.files.begin()); rejects(m, "no definition"); }
     { game::ModPackage m = p; m.files[1].data.assign((4u << 20) + 1, 0); rejects(m, "oversized png"); }
-    { game::ModPackage m = p; for (int i = 0; i < 9; ++i) m.files.push_back({"images/x" + std::to_string(i) + ".png", Bytes(4, 0)}); rejects(m, "too many files"); }
+    { game::ModPackage m = p; for (size_t i = 0; i < game::kMaxPackageFiles; ++i) m.files.push_back({"images/x" + std::to_string(i) + ".png", Bytes(4, 0)}); rejects(m, "too many files"); }
     Bytes trailing = blob;
     trailing.push_back(0);
     CHECK(!game::parse_mod_package(trailing));
@@ -1534,8 +1581,9 @@ TEST(net_package_transfer) {
     CHECK(got && *got == blob);
     // The host kept it: the host itself can now be served without asking c1.
     c1.close();
-    host.request_package(hash, 1); // already offered -> no-op
-    CHECK(!host.download(hash));
+    host.request_package(hash, 1);
+    CHECK(has(drain(host), net::Event::Kind::PackageDone));
+    CHECK(host.take_package(hash) == blob);
     // A forged package (the bytes do not hash to the advertised value).
     net::Session h2, a, b;
     if (!three(h2, a, b)) SKIP("no UDP sockets here");
@@ -1665,6 +1713,19 @@ TEST(net_mod_package_validation_disc) {
         CHECK(ok);
         p.files.push_back({"models/body.glb", tiny_glb()});
         refuses(p, "online_test_ev", "body no scene draws");
+    }
+    // A tire picture ([model] tire) goes with the car, as a PNG like the dealer's pictures.
+    {
+        game::ModPackage p = ev_package("[model]\ntire = models/tire.png\n");
+        p.files.push_back({"models/tire.png", encode_png(64, 32, std::vector<u32>(64 * 32, 0xFF00FFFFu))});
+        ok = game::validate_mod_package(p, db, "online_test_ev", &err);
+        if (!ok) std::printf("  tire package refused: %s\n", err.c_str());
+        CHECK(ok);
+        p.files.pop_back();
+        refuses(p, "online_test_ev", "tire picture missing");
+        p = ev_package("[model]\ntire = models/tire.glb\n");
+        p.files.push_back({"models/tire.glb", tiny_glb()});
+        refuses(p, "online_test_ev", "tire picture not a PNG");
     }
     // Install: the files land in mods/dl-<hash>/ and nowhere else.
     std::string dir = test::temp_path("mods").string();

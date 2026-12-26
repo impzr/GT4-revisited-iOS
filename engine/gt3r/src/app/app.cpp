@@ -3,6 +3,7 @@
 #include "base/hitch.h"
 #include "base/profiler.h"
 #include "app/button_prompts.h"
+#include "app/device_test_plan.h"
 #include "app/online_lobby.h"
 #include "app/screen_registry.h"
 #include "app/thermal_pacing.h"
@@ -86,10 +87,12 @@ void set_window_icon(SDL_Window* window) {
 #endif
 }
 
+#if !defined(SDL_PLATFORM_ANDROID)
 const SDL_DialogFileFilter kDiscFilters[] = {
     {"PS2 disc images", "iso;chd"},
     {"All files", "*"},
 };
+#endif
 
 // Saved disc paths must survive launches from a different working directory
 // (e.g. the app icon), so a relative path is made absolute. URIs such as
@@ -223,6 +226,11 @@ bool App::init(int argc, char** argv) {
     delete_removed_mods(mods_dir()); // (what a game closed meanwhile left)
     config_path_ = data_dir_ + "config.ini";
     if (auto cfg = IniDocument::load(config_path_)) config_ = std::move(*cfg);
+    const bool tuning = device_test && device_mode_ == render::device_test::Mode::Recommend;
+    if (tuning) {
+        const char* dyn = SDL_getenv("GT3R_DEVICE_TEST_DYNAMIC");
+        prepare_recommendations(config_, !dyn || std::string_view(dyn) != "0");
+    }
     // iOS: the remembered disc images, music folder and save folder readable again (another
     // install's folder, picked ones).
     bool restored = platform::restore_disc_access(config_, data_dir_);
@@ -353,9 +361,10 @@ bool App::init(int argc, char** argv) {
         // The device test's result for this GPU (app/device_test.cpp): its MSAA where the player chose none, before any
         // pipeline is built.
         device_text_ = gpu_->device_text();
-        load_device_result();
-        if (!device_test)
+        if (!tuning) {
+            load_device_result();
             if (const auto v = device_value("msaa")) gpu_->set_msaa(std::atoi(v->c_str()));
+        }
         // ~65 ms each on Mali, up to ~190 ms on a desktop driver without its shader cache: not mid-race
         gpu_->warm_pipelines();
         prepare_rendering_passes();
@@ -426,6 +435,10 @@ bool App::init(int argc, char** argv) {
         else if (a == "--hub") hub = true;
         else if (!a.empty() && a[0] != '-') disc_path = a;
     }
+#if defined(SDL_PLATFORM_ANDROID)
+    // Files may have returned to a fresh process. Its answer takes priority over the remembered disc.
+    if (disc_path.empty() && !device_test) disc_picker_.take(disc_path, last_error_);
+#endif
     if (!disc_path.empty()) last_error_ = open_disc(disc_path);
     else open_saved_disc(config_.get("game", "disc").value_or(""));
     // The game's own file browser, where the system's file window cannot be used (platform/file_window.h): first in a headset,
@@ -440,6 +453,7 @@ bool App::init(int argc, char** argv) {
         if (disc_) device_test_setup();
         else LOG_WARN("Device test: no disc"), quit_ = true;
         reset_dynamic_scale();
+        dyn_on_ = false; // the runner moves the scale only in the passes, never between two settings being compared
         last_ticks_ = SDL_GetTicksNS();
         return true;
     }
@@ -595,6 +609,7 @@ void App::set_mod_enabled(const std::string& id, bool enabled) {
     save_config();
     vfs_->set_mod_enabled(id, enabled);
     apply_mod_shaders();
+    pcsx2_relister_.start(*vfs_); // (a registered pack turned on: listed now from its mod's listing)
     texture_pack::set_pack(vfs_->textures());
     race::set_custom_paints(race::load_custom_paints(*vfs_));
     game::reload_gt_mode_data();
@@ -683,13 +698,25 @@ void App::set_fullscreen(bool on) {
     save_config();
 }
 
+render::VideoSettings App::video_settings() const {
+    render::VideoSettings s = render::video_settings_snapshot(config_, platform::is_mobile());
+    s.msaa = gpu_ ? gpu_->msaa() : msaa();
+    s.car_detail = render::car_detail_word(car_detail());
+    s.car_reflections = car_reflections_on();
+    s.dynamic_resolution = dynamic_resolution();
+    using Lighting = race::RenderingPasses::Lighting;
+    const auto lighting = gpu_ && gpu_->cinema_supported() ? rendering_passes().lighting : Lighting::Original;
+    s.lighting_shading = lighting == Lighting::Full ? "full" : lighting == Lighting::Hdr ? "hdr" : "original";
+    return s;
+}
+
 void App::log_display() {
     int pw = 0, ph = 0;
     if (window_) SDL_GetWindowSizeInPixels(window_, &pw, &ph);
     const SDL_DisplayMode* mode = window_ ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_)) : nullptr;
     std::string line = render::describe_display(pw, ph, fullscreen(), mode ? mode->refresh_rate : 0,
                                                 gpu_ ? gpu_->render_scale() : 0, dyn_on_) +
-                       "; " + render::describe_video_settings(config_, platform::is_mobile());
+                       "; " + render::describe_video_settings(video_settings());
     if (line == display_logged_) return;
     LOG_INFO("Display: %s", line.c_str());
     display_logged_ = std::move(line);
@@ -929,7 +956,9 @@ bool App::showroom_wheels() const {
 }
 
 bool App::dynamic_resolution() const {
-    return to_lower(config_.get("video", "dynamic_resolution").value_or(platform::is_mobile() ? "on" : "off")) == "on";
+    if (const auto v = config_.get("video", "dynamic_resolution")) return to_lower(*v) == "on";
+    const auto* f = device_test_result();
+    return platform::is_mobile() || (f && f->result->calibrated() && scale_auto_);
 }
 
 void App::set_dynamic_resolution(bool on) {
@@ -939,11 +968,16 @@ void App::set_dynamic_resolution(bool on) {
     reset_dynamic_scale();
 }
 
-void App::apply_render_scale() {
-    std::optional<float> v = platform::parse_render_scale(config_.get("video", "render_scale").value_or("auto"));
+float App::automatic_render_scale() const {
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-    configured_scale_ = v ? *v : platform::auto_render_scale(pw, ph, platform::is_mobile());
+    const auto* f = device_test_result();
+    return render::device_test::automatic_scale(f ? &*f->result : nullptr, pw, ph, platform::is_mobile());
+}
+
+void App::apply_render_scale() {
+    std::optional<float> v = platform::parse_render_scale(config_.get("video", "render_scale").value_or("auto"));
+    if (v) configured_scale_ = *v;
     scale_auto_ = !v;
     render_scale_arg_ = false; // the setting rules from now on
     config_.set("video", "dynamic_start", ""), race_scale_ = 0; // a fresh start
@@ -952,6 +986,11 @@ void App::apply_render_scale() {
 }
 
 void App::note_race_frame(bool playing) {
+    // Menus can climb to full resolution while the player chooses a race. Start the race with its own measured
+    // budget (or where the last race ended), without carrying over the menus' timing history.
+    if (dyn_on_ && scale_auto_ && race_scale_ <= 0 && !hold_scale_ && dyn_cycle_s() <= 0) {
+        if (const auto* f = device_test_result(); f && f->result->calibrated()) reset_dynamic_scale();
+    }
     if (dyn_on_) race_scale_ = dyn_.scale();
     thermal_race_frame_ = playing && frame_cap_ <= 0 && !unpaced_;
 }
@@ -960,6 +999,7 @@ void App::remember_race_scale() {
     if (race_scale_ <= 0 || !dyn_on_ || !scale_auto_ || dyn_cycle_s() > 0) return;
     char v[16];
     std::snprintf(v, sizeof v, "%.2f", double(race_scale_));
+    race_scale_ = 0; // the next race frame starts fresh, even if the saved value did not change
     if (config_.get("video", "dynamic_start").value_or("") == v) return;
     config_.set("video", "dynamic_start", v);
     save_config();
@@ -980,8 +1020,8 @@ void App::reset_dynamic_scale() {
 #if GT3R_XR
     if (xr_) return; // the eyes are sized by [vr] resolution
 #endif
-    // With 3D resolution on Auto, how low dynamic resolution may go: lower on a device whose test missed 60 frames a
-    // second with every setting lowered (app/device_test.cpp).
+    // On Auto, the benchmark can change the starting scale and allow a lower floor. Keep the platform's ceiling.
+    if (scale_auto_ && !render_scale_arg_) configured_scale_ = automatic_render_scale();
     const float lowest = scale_auto_ && render::device_test::result_low_floor(device_result_, device_text_)
                              ? platform::kMinRenderScale
                              : render::DynamicScale::kMin;
@@ -995,7 +1035,7 @@ void App::reset_dynamic_scale() {
     if (dyn_on_ && scale_auto_) {
         int pw = 0, ph = 0;
         SDL_GetWindowSizeInPixels(window_, &pw, &ph);
-        ceiling = std::max(ceiling, platform::dynamic_ceiling(pw, ph));
+        ceiling = std::max(platform::auto_render_scale(pw, ph, platform::is_mobile()), platform::dynamic_ceiling(pw, ph));
     }
     // Where the last race's scale ended (Auto only: a manual setting starts at its own value).
     float start = configured_scale_;
@@ -1035,6 +1075,11 @@ void App::show_open_dialog() {
         LOG_INFO("Windowless run: no file dialog");
         return;
     }
+#if defined(SDL_PLATFORM_ANDROID)
+    failed_disc_path_.clear();
+    last_error_.clear();
+    disc_picker_.start(last_error_);
+#else
     // iOS: SDL has no file dialog there; the system's document picker opens the image in place.
     if (platform::show_document_picker(window_, kDiscFilters, SDL_arraysize(kDiscFilters), [this](std::string path) {
             if (!path.empty()) set_dialog_result(std::move(path));
@@ -1048,6 +1093,7 @@ void App::show_open_dialog() {
     platform::show_file_window(window_, request, kDiscFilters, int(SDL_arraysize(kDiscFilters)), [this](std::string path, std::string) {
         if (!path.empty()) set_dialog_result(std::move(path));
     });
+#endif
 }
 
 void App::set_dialog_result(std::string path) {
@@ -1141,6 +1187,9 @@ SDL_AppResult App::iterate() {
     SDL_LockMutex(dialog_mutex_);
     chosen.swap(dialog_result_);
     SDL_UnlockMutex(dialog_mutex_);
+#if defined(SDL_PLATFORM_ANDROID)
+    if (disc_picker_.pending()) disc_picker_.take(chosen, last_error_);
+#endif
     if (!chosen.empty()) {
         const bool switching = disc_ != nullptr; // from the library: straight to the title menu
         last_error_ = open_disc(chosen);
@@ -1299,6 +1348,7 @@ SDL_AppResult App::iterate() {
         if (windowless_ || (device_testing() && !fences)) wait_for_gpu(); // nothing shown: the frame's GPU work finished instead
         gpu_done = SDL_GetTicksNS();
         if (!windowless_) SDL_RenderPresent(renderer_);
+        else if (gpu_) gpu_->release_unpresented_memory();
         if (gpu_) gpu_->frame_presented();
     }
     const double present_ms = double(SDL_GetTicksNS() - present_start) / 1e6;
@@ -1363,9 +1413,8 @@ SDL_AppResult App::iterate() {
     return quit_ ? SDL_APP_SUCCESS : SDL_APP_CONTINUE;
 }
 
-// A windowless frame: nothing presented, so one pixel read back (SDL_RenderReadPixels submits the
-// frame and waits for it) lets the GPU finish the frame and SDL recycle what finished frames held,
-// as a present would; frames don't pile up. Screenshots read the same picture before this.
+// Reading one pixel submits the frame and waits for it, so windowless frames don't pile up.
+// Vulkan also needs release_unpresented_memory() to free empty allocations after this wait.
 void App::wait_for_gpu() {
     int w = 0, h = 0;
     SDL_GetCurrentRenderOutputSize(renderer_, &w, &h);

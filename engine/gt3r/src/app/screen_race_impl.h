@@ -119,16 +119,6 @@ namespace gt3r::race_screen {
 
 using namespace race;
 
-// GT3 keeps each player's last change-view choice for the next race (the options object,
-// written every frame by the camera manager); a new game starts in the in-car view. Ours: a
-// custom camera by its id (race/custom_cameras.h).
-struct LastView {
-    race::CameraMode mode = race::CameraMode::Bumper;
-    bool mirror = true;
-    int custom = 0;
-};
-extern LastView g_last_view[2];
-
 // The menus' logical keys from a pad (menus §2): confirm = Circle or Cross,
 // cancel = Triangle or Square, the left stick doubles the D-pad.
 u16 menu_keys(const PadState& pad);
@@ -375,6 +365,12 @@ private:
         ByteSpan wheel_span() const { return wheel ? ByteSpan(*wheel) : ByteSpan{}; }
     };
     ShowroomFiles read_showroom(App& app, const std::string& model, const std::string& wheel) const;
+    // A mod car's own rear rim (CarBodyMod::wheel_rear, when it is not the front's): its wheel/<label> and, with
+    // showroom wheels, menu/wheel/<label>, into the body mod (rear_rim, rear_menu_rim).
+    void read_rear_rims(App& app, CarBodyMod& bm) const;
+    // The turning rims (CarBodyMod::rim_blur) of the mod wheels the body mod's axles wear (bm.wheel, bm.wheel_rear;
+    // the caller has put a fitted wheel there): their [wheel] race_blur files.
+    void read_turning_rims(App& app, CarBodyMod& bm) const;
     // A car model's spark points (GTCI +0x58 / +0x5C of read_car's model): ExactFieldOptions::spark_points. Kept by folder
     // and model (every restart builds the race again).
     std::vector<sim::exact::SparkPoint> car_spark_points(App& app, const std::string& model) const;
@@ -1508,11 +1504,12 @@ private:
     u16 pad2_prev_ = 0;
     std::string race_event_;
     std::vector<std::string> race_opponents_;
-    // Quick race's custom race (GameRequest::opponent_paints / opponent_skills / no_rubber_band / laps / player_slot); a
-    // replay's paints; a championship's field after its first round (its paints).
+    // Quick race's custom race (GameRequest::opponent_paints / opponent_skills / opponent_tires / no_rubber_band / laps /
+    // player_slot); a replay's paints; a championship's field after its first round (its paints).
     std::vector<int> race_opponent_paints_;
     std::vector<u32> race_opponent_color_ids_; // opponents drawn here from a pool: each entry's paint (race::pool_color_id)
     std::vector<std::string> race_opponent_skills_;
+    std::vector<int> race_opponent_tires_;
     bool race_no_rubber_band_ = false;
     bool race_grid_by_power_ = false; // GameRequest::grid_by_power
     bool race_listed_grid_ = false;   // GameRequest::listed_grid
@@ -1632,7 +1629,7 @@ private:
     Replay replay_;
     ReplayPlayer player_;
     bool replaying_ = false;
-    CameraMode drive_camera_ = CameraMode::Bumper; // GT3 starts every race in the in-car view
+    CameraMode drive_camera_ = CameraMode::Bumper; // the driver's view to return to after a replay
     // The original's ghosts (presentation §G11). The whole-run ghost (licence tests, time trials, machine tests) is a
     // car of the race (ExactFieldOptions::ghost): its run's record and time; the session's best run (the last run that set
     // the session record; a free run: the run that drove its best lap): its time and recording (what SAVE GHOST writes),

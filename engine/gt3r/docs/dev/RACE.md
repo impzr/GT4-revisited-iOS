@@ -149,7 +149,10 @@ right) one, each motor also playing 0.35 of the other's level, or 0.7 on a DualS
 (`InputManager::dualsense`), whose motors play in separate grips where a split reads
 as a side; elsewhere the large motor shakes the whole pad. A DualSense also plays its
 small motor (the right grip) much lighter than the large one, so `set_rumble` sends
-it 1.75 times stronger (`dualsense_rumble`), whatever the rumble. The body: a wall or car
+it 1.75 times stronger (`dualsense_rumble`), whatever the rumble. `set_rumble` keeps the
+unscaled request for focus-gain resends (`resend_rumble`) and scales both motors by
+`[playerN] rumble_strength` (`scale_rumble`, 0..2, default 1) before phone vibration and
+`dualsense_rumble`, leaving triggers and wheel force feedback on at 0. The body: a wall or car
 hit (`RaceVehicle::last_impact`, the stronger impulse over the car's mass, over
 1.5 m/s) holds speed change / 8 m/s for 0.25 s; off-road (`RaceTrack::is_offroad`
 under the car, above 3 m/s) 0.18 plus the speed / 150 m/s (up to 0.2 more). The
@@ -244,8 +247,8 @@ SDL's trigger rumble does nothing there.
   its view-dependent map (`DrawOptions::env_gt3_lookup`: the angle from the
   toward-viewer direction compressed to 2 asin(0.9 sin(theta / 2)), then tilted
   15 degrees up about the camera's x axis). Courses without slot 5 fall back
-  to the drawn course (`[video] car_reflections = off`: a sky / scenery-colour
-  gradient instead). The paint's weight is its texel alpha (CLUT 33..127 on
+  to the drawn course. Settings → Display → Car reflections → Off
+  (`[video] car_reflections = off`) uses a sky and scenery gradient instead. The paint's weight is its texel alpha (CLUT 33..127 on
   the R34); the glass reflection's is the interior behind it (1.0).
   Not reproduced: the per-car reflection dimmer K (meaning open) and the
   destination-alpha rule for overlapping reflection chunks (measured on the
@@ -264,8 +267,10 @@ SDL's trigger rumble does nothing there.
   last view carries over to the next race (options +0x11C / +0x120). Look back (heading + pi,
   pitch negated, no mirror) is L1 on the race pad. Ours: change view also offers in-car without
   the mirror and a far chase (bumper -> bumper, no mirror -> chase -> far chase); `[race] views =
-  gt3` keeps GT3's two. The last view is remembered for the session only (GT3 keeps it in its
-  options). Ours: the look around (`CameraRig::set_look`, the race pad's RX / RY: the right stick,
+  gt3` keeps GT3's two. `CameraRig::save_view` records the driver's choice under `[race]`
+  `view_1p` or `view_2p` when it changes, so a phone can close the app between races.
+  `load_view` restores it after the enabled cameras are installed. The replay and Analyzer
+  controls leave these keys alone. Ours: the look around (`CameraRig::set_look`, the race pad's RX / RY: the right stick,
   the touch controls' drag on the open screen): the stick's direction turns the view
   (atan2(x, -y), full from half way out), eased at 14/s and back ahead when let go, always the
   short way: the aim is taken nearest the current turn and the turn is kept within +-pi, so
@@ -309,7 +314,7 @@ SDL's trigger rumble does nothing there.
   look around turn the camera round the car's up axis through the driver's eye; a hood
   camera's eye swings with it, ending up behind the seats on a look back, which is why its car
   fades out then. Change view comes to the enabled cameras after the last built-in view, in
-  order; the last one is remembered by id (`LastView::custom`). The camera editor
+  order. The last one is remembered by id (`custom:<id>`). The camera editor
   (`app/camera_editor.h`, `screen_race_camera_editor.cpp`) runs the arcade's Normal race (S
   class, the dirt race on dirt) on the course of the player's last race with its car, the
   computer driving, warps 5 s past the start signal and freezes it: no more steps, no sound.
@@ -1427,7 +1432,9 @@ theater's demonstrations, the licence preview) follow NTSC-U's on every disc
   car (table 31: the opponents, a licence test's car) or an arcade car (table 35) from its record, parts and
   settings (`variant_equipment`; an arcade car's tyres switched to the car page's stage), a database car with
   its parts; then every entry on the course's tyres (`sim::exact::course_tires`: dirt stage 12, wet the front's
-  stage + 13; a replay's and a whole-run ghost's cars as recorded); the screen keeps the launch's source
+  stage + 13; a replay's and a whole-run ghost's cars as recorded), after the tyres Quick race chose for it
+  (`ExactHuman::tires`, `FieldConfig::opponent_tires`; `race::fit_chosen_tires`, "Starts and event fields" below);
+  the screen keeps the launch's source
   (`launch_source_`). A player's entry: pedal style 0
   (automatic) or 1 (manual; the pause menu's AT / MT changes it on the record while the pad drives), the
   steering-wheel type 1 when the player's controller is a wheel (`DeviceKind::Wheel`), ASM / TCS from the Options (arcade single race,
@@ -1544,6 +1551,23 @@ the opponents by whole kg per whole power, the player on the place chosen; repla
 shows that grid, worked out with the race's own `exact_grid_figure` and `gt_grid_places` (`OpponentGrid::set_order`). Replays keep the
 overrides in the race record (version 5) and the paints in the file (format v13). A custom race can be saved under a name:
 `[quickrace_race<n>]` in config.ini, the same keys as the last one in `[quickrace_custom]`.
+
+Quick race's tires (`tire_choice`, `app/opponent_grid.h`): the setup page's car, and on the custom race every car of the
+lineup, the player's included, has a Tires row of two boxes. The first is Default (the car's own tyres: the event's entry,
+the arcade car's racing set, the car's stock parts), Stock, Sports, Racing, Simulation or Arcade; the second, for Racing,
+the compound (Super-slick to Super-soft) and, for Arcade, its Racing or Drift set. A choice is a tyre stage (0 stock, 1 sports,
+2 .. 8 the compounds, 9 simulation, 10 / 11 the arcade's sets) and is offered only when the car's database has a front and a
+rear record of that stage (`sim::exact::tire_stages`, found as the race finds the course's tyres), so a road car and its race
+version each have their own; mod cars' records count the same. Left / right steps the first box, L1 / R1 the second. The
+custom race's All tires row gives every car one choice where it has it (the others keep their own). The race fits the chosen
+stage's records to both axles, then the course's tyres (`race::fit_chosen_tires`, `GameRequest::tires` and
+`opponent_tires`): on a dirt course every car's dirt set whatever was chosen (the rows show it, fixed), on the wet Route 5
+the chosen set's wet version (stage + 13: Simulation on 22). A licence test's, time trial's or pod race's own car races as
+the test has it (no row); the event's other cars are never changed. The choices are kept as `tires = <stage>` (the player's;
+-1 Default) in `[quickrace]`, `[quickrace_custom]` and `[quickrace_race<n>]`, and an opponent's after its skill
+(`opponent<k> = <car>:<paint>:<skill>:<stage>`). A replay keeps each car's tyre parts in its record; a suspended race keeps
+the choices in its launch (`GLCH` version 2) for a restart.
+
 
 ### Starts and event fields
 
@@ -2011,13 +2035,13 @@ preset too, which lists the course).
 
 ## Touch controls
 
-On phones the HUD's meter cluster and tyre gauge move inside
-`App::touch().safe_area()` (the part of the game area no visible touch
-control covers; the whole area when the overlay is hidden, so desktop output
-is unchanged). `HudData::safe_area`. When the area is narrow (16:9 / 16:10
-with the right-hand pedal cluster on screen, width 446) the meter cluster is
-also scaled by clamp(width / 560, 0.7, 1) about the area's bottom-right
-corner, so it does not cover the car.
+On phones `HudData::safe_area` comes from `App::touch().safe_area()`, the
+whole game area when the overlay is hidden. On narrow layouts the full
+meters shrink to as little as 70%. The outside tachometer scales about
+the bottom right of the uncovered area. The in-car dials scale about the
+bottom center of the picture. `Hud::draw_meters` uses the speedometer's
+left edge and the tachometer's or boost gauge's right edge to shift the
+group only when it would overlap a control (presentation §D11).
 
 The top corner blocks (laps/times on the right; the rank and the mini-map on
 the left, each on its own) keep their corners, as without controls.
@@ -2259,7 +2283,7 @@ the resumed run steps on bit for bit as the uninterrupted one would have (tests 
 | `GSNP` | the race's exact state at the suspend, with its hash |
 | `GRTX` | what the list shows, and the run's id (`run_id`) |
 | `GPNT` | the cars' paints (optional) |
-| `GLCH` | the launch: the menus' request and what the race screen knows beyond the race |
+| `GLCH` | the launch: the menus' request and what the race screen knows beyond the race (version 2 adds Quick race's tire choices, written only when a car has one) |
 | `GBRN` | the visit's best run, as a replay (optional) |
 | `GGHO` | the ghost's race record, when the ghost is not that best run (optional) |
 

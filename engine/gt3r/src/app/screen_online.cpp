@@ -248,6 +248,12 @@ private:
     std::string roster_label() const override { return car_label(); }
     u8 roster_paint() const override { return u8(paint_); }
     void session_opened(bool host) override {
+        // Session::close forgets offers and pending transfers, even when the lobby screen stays open.
+        wheel_cache_.clear();
+        own_packages_.clear();
+        prompts_.clear();
+        asked_.clear();
+        downloading_.clear();
         if (host) push_settings();
         announce_car();
     }
@@ -556,8 +562,8 @@ private:
     void announce_car() {
         net::Session& ns = net::online();
         game::OnlineCar oc = current_car();
-        const bool mod = oc.kind == game::OnlineCar::Kind::Mod || (oc.kind == game::OnlineCar::Kind::Garage && db_.mod_car(oc.car));
-        if (mod && app_ && app_->vfs()) offer_own_package(oc); // (a garage mod car's package travels after the digest)
+        // The same mod can be chosen from its maker, an arcade class or the garage.
+        if (app_ && app_->vfs() && db_.mod_car(oc.car)) offer_own_package(oc);
         if (oc.kind != game::OnlineCar::Kind::Garage && app_ && app_->vfs() && !cars_.empty()) offer_own_livery(oc, paint_);
         ns.set_car(oc.car, oc.paint);
         ns.set_car_info(game::encode_online_car(oc));
@@ -566,42 +572,19 @@ private:
 
     // --- mod wheels (docs/dev/ONLINE.md "Mod wheels") ---
 
-    // The mod wheel our car wears (a garage car's fitted one, a mod car's own) with its package, built once per wheel and
-    // offered to the session; none when it wears a disc wheel (or its wheel cannot be shared: others see the car's own).
     game::OnlineCarExtra own_wheel(const game::OnlineCar& oc) {
-        game::OnlineCarExtra e;
-        std::string wheel = oc.kind == game::OnlineCar::Kind::Garage ? oc.wheel : std::string();
-        if (wheel.empty())
-            if (const data::ModCar* m = db_.mod_car(oc.car)) wheel = m->wheel;
+        const data::ModCar* m = db_.mod_car(oc.car);
         const Vfs& vfs = *app_->vfs();
-        if (wheel.empty() || vfs.source_of("wheel/" + wheel) == "disc" || vfs.source_of("wheel/" + wheel).empty()) return e;
-        auto it = own_packages_.find("wheel:" + wheel);
-        if (it == own_packages_.end()) {
-            std::string err;
-            std::optional<Bytes> blob = game::build_wheel_package(vfs, wheel, &err);
-            std::optional<game::ModPackage> pkg = blob ? game::parse_wheel_package(*blob, &err) : std::nullopt;
-            if (!pkg || !game::validate_wheel_package(*pkg, vfs, wheel, &err)) { // others would refuse it too
-                LOG_WARN("Online: wheel %s cannot be shared: %s", wheel.c_str(), err.c_str());
-                status("Can't share " + wheel + " (" + err + "). Other players see the stock wheels.", true);
-                own_packages_["wheel:" + wheel] = {};
-                return e;
-            }
-            OwnPackage op{sha256_hex(*blob), u32(blob->size())};
-            LOG_INFO("Online: wheel %s shared (%u bytes)", wheel.c_str(), op.size);
-            net::online().offer_package(op.hash, std::move(*blob));
-            it = own_packages_.emplace("wheel:" + wheel, op).first;
-        }
-        if (it->second.hash.empty()) return e;
-        e.wheel = wheel;
-        e.wheel_package = it->second.hash;
-        e.wheel_package_size = it->second.size;
-        return e;
+        const auto labels = game::wheels_to_share(vfs, oc.kind == game::OnlineCar::Kind::Garage ? oc.wheel : std::string(),
+                                                   m ? m->wheel : std::string(), m ? m->wheel_rear : std::string());
+        std::string error;
+        auto offers = game::offer_wheels(net::online(), wheel_cache_, vfs, labels, &error);
+        if (!error.empty()) status(error, true);
+        return offers;
     }
 
     // --- mod car downloads (docs/dev/ONLINE.md "Mod cars") ---
 
-    // Our mod car's package (from the car list or the garage): built once per car, offered to the session, its hash in
-    // our descriptor.
     void offer_own_package(game::OnlineCar& oc) {
         auto it = own_packages_.find(oc.car);
         if (it == own_packages_.end()) {
@@ -620,7 +603,7 @@ private:
         }
         oc.package = it->second.hash;
         oc.package_size = it->second.size;
-        // Not shareable: others use a stand-in (a garage car keeps its kind, without a package).
+        // Garage and arcade cars keep their kind even without a package.
         if (oc.package.empty() && oc.kind == game::OnlineCar::Kind::Mod) oc.kind = game::OnlineCar::Kind::Disc;
     }
 
@@ -683,22 +666,24 @@ private:
                 else prompts_.push_back({p.id, p.name, *oc, true, std::nullopt});
             }
             if (!ns.settings().allow_mods) continue;
-            // Their mod wheel, when we lack it (a mod car's own wheel too: it comes with the car's).
-            if (const Bytes* ex = ns.car_extra(p.id))
-                if (std::optional<game::OnlineCarExtra> w = game::decode_online_car_extra(*ex);
-                    w && !w->wheel_package.empty() && app_ && !app_->vfs()->exists("wheel/" + w->wheel) &&
-                    !downloading_.count(w->wheel_package) && asked_.insert(w->wheel_package).second)
-                    prompts_.push_back({p.id, p.name, *oc, false, w});
+            if (const Bytes* ex = ns.car_extra(p.id); ex && app_) {
+                if (auto w = game::decode_online_car_extra(*ex)) {
+                    std::erase_if(w->wheels, [&](const game::WheelOffer& o) {
+                        return app_->vfs()->exists(app_->vfs()->wheel_dirs().race + o.label) || downloading_.count(o.hash) || !asked_.insert(o.hash).second;
+                    });
+                    if (!w->wheels.empty()) prompts_.push_back({p.id, p.name, *oc, false, std::move(w)});
+                }
+            }
             if (!game::mod_download_offered(db_, *oc)) continue;
             if (!asked_.insert(oc->package).second) continue;
             prompts_.push_back({p.id, p.name, *oc, false, std::nullopt});
         }
     }
 
-    void start_download(u8 player, const std::string& from, const game::OnlineCarExtra& wheel) {
-        Download& d = downloading_[wheel.wheel_package];
-        d.name = from + "'s wheel " + wheel.wheel, d.label = wheel.wheel, d.from = from, d.wheel = true;
-        net::online().request_package(wheel.wheel_package, player);
+    void start_download(u8 player, const std::string& from, const game::WheelOffer& wheel) {
+        Download& d = downloading_[wheel.hash];
+        d.name = from + "'s wheel " + wheel.label, d.from = from, d.wheel = wheel;
+        net::online().request_package(wheel.hash, player);
         status("Downloading " + d.name + "...", false);
     }
 
@@ -716,10 +701,11 @@ private:
         const Prompt p = prompts_.front();
         prompts_.pop_front();
         if (*yes) {
-            if (p.wheel) start_download(p.player, p.name, *p.wheel);
-            else start_download(p.player, p.name, p.car, p.livery);
+            if (p.wheel) {
+                for (const auto& wheel : p.wheel->wheels) start_download(p.player, p.name, wheel);
+            } else start_download(p.player, p.name, p.car, p.livery);
         } else {
-            if (p.wheel) status("Showing " + p.name + "'s car with stock wheels.", false);
+            if (p.wheel) status("Skipped wheel download.", false);
             else status("Showing " + p.name + (p.livery ? "'s car without the livery." : "'s car in stock form."), false);
         }
     }
@@ -727,7 +713,7 @@ private:
     void render_prompt(Ui& ui) {
         const Prompt& p = prompts_.front();
         const std::string& name = p.car.name.empty() ? p.car.car : p.car.name;
-        if (p.wheel) render_download_question(ui, {DownloadKind::Wheels, p.name, p.wheel->wheel, p.wheel->wheel_package_size});
+        if (p.wheel) render_wheel_question(ui, p.name, *p.wheel);
         else if (p.livery) render_download_question(ui, {DownloadKind::Livery, p.name, name, p.car.livery_size});
         else render_download_question(ui, {DownloadKind::Car, p.name, name, p.car.package_size});
     }
@@ -740,13 +726,7 @@ private:
         downloading_.erase(it);
         std::string err;
         if (d.wheel) {
-            std::optional<game::ModPackage> pkg = game::parse_wheel_package(*blob, &err);
-            if (!pkg || !game::validate_wheel_package(*pkg, *app.vfs(), d.label, &err)) {
-                LOG_WARN("Online: refused %s: %s", d.name.c_str(), err.c_str());
-                status("Refused " + d.name + ": " + err, true);
-                return;
-            }
-            std::optional<std::string> dir = game::install_mod_package(*pkg, hash, app.mods_dir(), "Wheel " + d.label, d.from, &err);
+            auto dir = game::install_wheel_package(*d.wheel, *blob, *app.vfs(), app.mods_dir(), d.from, &err);
             if (!dir) {
                 status("Could not install " + d.name + ": " + err, true);
                 return;
@@ -786,14 +766,15 @@ private:
         }
         LOG_INFO("Online: installed %s from %s in %s", d.label.c_str(), d.from.c_str(), dir->c_str());
         // Mount it and reload the cars (the race screen loads its own database from the VFS).
-        std::string keep = cars_.empty() ? "" : car_key(cars_[size_t(car_sel_)]);
-        int keep_garage = cars_.empty() ? -1 : cars_[size_t(car_sel_)].garage;
+        // A mod's arcade variant and its regular entry share a label. Keep the selected variant too.
+        const Entry keep = cars_.empty() ? Entry{} : cars_[size_t(car_sel_)];
         app.rescan_mods();
         db_ = data::CarDatabase{};
         db_.load(*app.vfs());
         build_car_list(app);
         for (size_t i = 0; i < cars_.size(); ++i)
-            if (car_key(cars_[i]) == keep && cars_[i].garage == keep_garage) car_sel_ = int(i);
+            if (cars_[i].label == keep.label && cars_[i].arcade == keep.arcade && cars_[i].garage == keep.garage)
+                car_sel_ = int(i);
         status("Installed " + d.name + " (from " + d.from + ")", false);
     }
 
@@ -969,11 +950,17 @@ private:
     // ("Bob's car has no model on this disc", "Bob's car is not a legal setup: front spring rate out of range").
     std::string remote_car_problem(const net::Session& ns) const {
         if (!core_problem_.empty()) return core_problem_;
-        for (const net::Player& p : ns.players())
+        for (const net::Player& p : ns.players()) {
+            // Package transfers stop when loading begins. Wait for an accepted car download
+            // while its player is still here and racing that car.
+            for (const auto& [hash, d] : downloading_)
+                if (!d.wheel && !d.livery && d.label == p.car && ns.download(hash))
+                    return "Downloading " + d.name + "...";
             if (car_blocked(ns, p)) {
                 const Here& h = car_here(*ns.car_info(p.id));
                 return p.name + "'s car " + game::car_here_text(h.h) + (h.why.empty() ? "" : ": " + h.why);
             }
+        }
         // The host's CPU cars race here as the host's machine builds them (docs/dev/ONLINE.md "CPU cars").
         if (!ns.is_host())
             for (size_t k = 0; k < ns.settings().cpu.size(); ++k) {
@@ -1987,7 +1974,8 @@ private:
         if (!ns.is_host() && me && !me->ready && ns.in_lobby() && prompts_.empty() && downloading_.empty() &&
             remote_car_problem(ns).empty())
             ns.set_ready(true);
-        if (ns.is_host() && !script_started_ && int(ns.players().size()) >= script_.players && ns.all_ready()) {
+        if (ns.is_host() && !script_started_ && int(ns.players().size()) >= script_.players && ns.all_ready() &&
+            prompts_.empty() && remote_car_problem(ns).empty()) {
             script_started_ = true;
             ns.load();
         }
@@ -2020,13 +2008,14 @@ private:
         std::string hash; // empty: the car cannot be shared
         u32 size = 0;
     };
+    game::WheelCache wheel_cache_;
     std::map<std::string, OwnPackage> own_packages_; // by car label
     struct Prompt {
         u8 player = 0;
         std::string name;
         game::OnlineCar car;
         bool livery = false; // its livery, not a mod car
-        std::optional<game::OnlineCarExtra> wheel; // its mod wheel, not a mod car
+        std::optional<game::OnlineCarExtra> wheel; // missing rims offered together
     };
     std::deque<Prompt> prompts_;
     std::set<std::string> asked_; // package hashes already offered to the user
@@ -2034,7 +2023,7 @@ private:
         std::string name, label, from;
         bool livery = false;
         std::string model; // a livery's: the body it must be for
-        bool wheel = false; // a mod wheel (label: the wheel's)
+        std::optional<game::WheelOffer> wheel{};
     };
     std::map<std::string, Download> downloading_; // by package hash
     game::CarRules rules_; // the host's rules (as set here; without dirt_course)

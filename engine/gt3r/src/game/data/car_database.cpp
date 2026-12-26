@@ -1,12 +1,14 @@
 #include "game/data/car_database.h"
 
 #include "base/config.h"
+#include "base/file.h"
 #include "base/log.h"
 #include "game/data/mod_cars.h"
 #include "game/data/mod_events.h"
 #include "disc/volume.h"
 #include "formats/course/course_file.h"
 #include "formats/course/course_recipe.h"
+#include "formats/model/car_model.h"
 #include "formats/model/gtm1.h"
 #include "formats/text/charset.h"
 #include "track/track.h"
@@ -14,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <mutex>
 #include <unordered_set>
 
 namespace gt3r::data {
@@ -133,6 +136,7 @@ bool CarDatabase::load(const Reader& read, std::optional<std::string> suffix_opt
                                                 : region_data(read).default_language());
     extra_records_.clear();
     mod_cars_.clear();
+    mod_tires_.reset();
     mod_makers_.clear();
     mod_courses_.clear();
     mod_events_.clear();
@@ -279,7 +283,80 @@ void CarDatabase::put_record(TableId t, Bytes record) {
     }
 }
 
-void CarDatabase::add_mod_car(ModCar m) {
+// A fresh cache for each database load, including failed reads. Car lists, paints and physics load the
+// database too, so wait for a draw or the Mods screen before opening the PNGs.
+struct CarDatabase::TirePictures {
+    struct Picture {
+        std::shared_ptr<const scene::Texture> texture;
+        std::string problem;
+    };
+    std::mutex mutex;
+    std::map<std::string, Picture> pictures;
+    // host path -> (warning prefix, what is drawn instead), one per car and key
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> pending;
+    std::deque<Picture*> decoded;
+    size_t bytes = 0;
+
+    const Picture& load(const std::string& path) {
+        Picture& p = pictures[path];
+        if (p.texture || !p.problem.empty()) return p;
+        try {
+            const auto png = read_host_file(path);
+            if (!png) throw FormatError("cannot read it");
+            p.texture = std::make_shared<const scene::Texture>(tire_picture(*png));
+        } catch (const std::exception& e) {
+            p.problem = e.what();
+            LOG_WARN("Mod car tire picture %s: %s; not drawn", path.c_str(), e.what()); // (mod_car_warnings says what is)
+            return p;
+        }
+        // The Mods screen checks every file. Keep a bounded set of pictures, even for a folder full of
+        // 2048 x 2048 PNGs (16 MiB each). Models already using an older one keep their copy of the texels.
+        constexpr size_t kCacheBytes = 32u << 20;
+        decoded.push_back(&p);
+        bytes += p.texture->rgba.size() * sizeof(u32);
+        while (bytes > kCacheBytes && decoded.size() > 1) {
+            Picture& old = *decoded.front();
+            decoded.pop_front();
+            bytes -= old.texture->rgba.size() * sizeof(u32);
+            old.texture.reset();
+        }
+        return p;
+    }
+};
+
+std::shared_ptr<const scene::Texture> CarDatabase::mod_car_tire(const ModCar& car, int axle) const {
+    const std::string& path = axle < 0 ? car.tire : axle == 0 ? car.tire_front : car.tire_rear;
+    if (path.empty() || !mod_tires_) return {};
+    std::lock_guard lock(mod_tires_->mutex);
+    return mod_tires_->load(path).texture;
+}
+
+const std::vector<std::string>& CarDatabase::mod_car_warnings() const {
+    if (!mod_tires_) return mod_car_warnings_;
+    std::lock_guard lock(mod_tires_->mutex);
+    for (const auto& [path, prefixes] : mod_tires_->pending) {
+        const auto& p = mod_tires_->load(path);
+        if (!p.texture)
+            for (const auto& [prefix, instead] : prefixes) mod_car_warnings_.push_back(prefix + p.problem + "; " + instead);
+    }
+    mod_tires_->pending.clear();
+    return mod_car_warnings_;
+}
+
+void CarDatabase::add_mod_car(ModCar m, const std::array<std::string, 3>& tire_names) {
+    const std::pair<const char*, const std::string*> keys[3] = {{"tire", &m.tire}, {"tire_front", &m.tire_front}, {"tire_rear", &m.tire_rear}};
+    for (size_t k = 0; k < 3; ++k) {
+        const std::string& path = *keys[k].second;
+        if (path.empty()) continue; // (an unused `tire` has no path: add_mod_car leaves it out)
+        if (!mod_tires_) mod_tires_ = std::make_shared<TirePictures>();
+        // What the tires it was for wear instead: an axle's own picture leaves that axle on `tire`'s when there is one,
+        // and `tire` covers only the axles without their own.
+        const bool front = k == 1 || (k == 0 && m.tire_front.empty()), rear = k == 2 || (k == 0 && m.tire_rear.empty());
+        const char* instead = k > 0 && !m.tire.empty() ? "that axle's tires wear [model] tire"
+                              : !rear ? "the donor's front tires are drawn"
+                              : !front ? "the donor's rear tires are drawn" : "the donor's tires are drawn";
+        mod_tires_->pending[path].push_back({m.file + ": [model] " + keys[k].first + " " + tire_names[k] + ": ", instead});
+    }
     for (ModCar& x : mod_cars_)
         if (x.label == m.label) {
             x = std::move(m);

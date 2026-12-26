@@ -91,6 +91,30 @@ struct CarBodyMod {
     std::shared_ptr<const texture_pack::Pack> livery;
     std::optional<std::array<float, 3>> livery_paint;
     std::string wheel;                         // a rim to fit by default (wheel/<label>), empty = the car file's
+    // The rear axle's rim when it is not `wheel` ([model] wheel_front, wheel_rear; empty = the car file's). The callers
+    // that read `wheel`'s file read this one's into `rear_rim` (wheel/<label>) and, for showroom wheels, `rear_menu_rim`
+    // (menu/wheel/<label>); load_car_model fits them to the rear wheels.
+    std::string wheel_rear;
+    std::shared_ptr<const Bytes> rear_rim, rear_menu_rim;
+    bool own_rear_wheel() const { return wheel_rear != wheel; }
+    // Races: each axle's turning rim (a mod wheel's [wheel] race_blur, a .glb: front, rear), read by the race's callers
+    // for the rim each axle wears and drawn in place of a glTF race rim while the wheel turns fast; null: none.
+    // load_car_model leaves them aside.
+    std::array<std::shared_ptr<const Bytes>, 2> rim_blur;
+    // Another rim on all four wheels (a garage car's fitted wheel, another player's): the car's own rims set aside.
+    void fit_wheel(const std::string& label) {
+        wheel = wheel_rear = label;
+        rear_rim.reset(), rear_menu_rim.reset();
+        rim_blur = {};
+    }
+    // The tires' picture ([model] tire, tire_picture) in place of the car file's (its GTTR's), on every tire the car
+    // draws, in the menus and races alike; null: the car file's. `tire_front` and `tire_rear` ([model] tire_front,
+    // tire_rear): one axle's own, in place of `tire` there.
+    std::shared_ptr<const scene::Texture> tire, tire_front, tire_rear;
+    const std::shared_ptr<const scene::Texture>& tire_of(int axle) const {
+        const std::shared_ptr<const scene::Texture>& own = axle ? tire_rear : tire_front;
+        return own ? own : tire;
+    }
     std::shared_ptr<const race::ModLamps> lamps; // a glTF body's lamp glows in place of the car file's ([lamps])
     // A glTF body's lighting and reflections per material ([material.<name>], GlbOptions::materials)
     std::shared_ptr<const std::vector<GlbMaterialSettings>> materials;
@@ -115,7 +139,7 @@ struct CarModelOptions {
     bool wheels = true;        // add wheels + generated tyres
     bool menu_tyres = false;   // the menus' tyres (30 segments) and brake parts; else the race's tyres for each LOD (tyre_model.h)
     // Another wheel to fit instead of the car's own: the contents of a wheel/<label>
-    // file (the same GTTW format as the car file's wheel section). Empty = stock.
+    // file (GTTW or glTF, optionally reshaped). Empty = stock.
     ByteSpan wheel_override;
     // Showroom wheels in races ([video] showroom_wheels): LOD 0's rims and tyres as the menus
     // draw them, from the car's menu/cars file (its GTTW and GTTR) with the menus' tyres. A
@@ -123,10 +147,14 @@ struct CarModelOptions {
     // Empty = the car file's own at every LOD.
     ByteSpan showroom_car;
     ByteSpan showroom_wheel;
-    // A rim (a GTTW file) drawn at its full detail at every LOD when the model's own draws nothing
+    // A rim drawn at its full detail at every LOD when the model's own draws nothing
     // at its full detail (a modified game's wheel that only its other kind of model has), read
     // only then: in races the menus' (menu_rim), in the menus the race's (race_rim).
     std::function<std::optional<Bytes>()> stand_in_rim;
+    // The unwrapped file of each race rim that draws, after any substitution, for each axle (0 front, 1 rear: the same
+    // file unless body_mod gives the rear its own). Showroom LOD 0 has its own spin effect and is omitted. The bytes
+    // belong to the inputs or the build cache.
+    std::function<void(int lod, int axle, ByteSpan rim)> on_race_rim;
     // The tyre (a GTTR section) of the car's other file: in races the menus' (menu_tyre), in the
     // menus the race's (race_tyre). Both hold the same picture, at two sizes: a texture pack's
     // picture for either one shows on both, unless each has its own. Read only when a pack is set
@@ -198,5 +226,12 @@ std::optional<Bytes> menu_rim(const FileReader& read, const std::string& model, 
 // (menu/cars/<model>); none when `read` has no such car.
 std::optional<Bytes> race_tyre(const FileReader& read, const std::string& model);
 std::optional<Bytes> menu_tyre(const FileReader& read, const std::string& model);
+
+// A mod car's tire picture (CarBodyMod::tire) from its PNG file: at most kMaxTirePicture pixels a side, laid out as
+// the car file's tire texture is (docs/formats/car_model.md "Tyres": the tread in the top half, the sidewall at the
+// bottom, from its outer edge down to the rim) and sampled as it is (repeating round the tire, clamped across, without
+// mipmaps). Throws FormatError when it is no such PNG.
+constexpr u32 kMaxTirePicture = 2048;
+scene::Texture tire_picture(ByteSpan png);
 
 } // namespace gt3r

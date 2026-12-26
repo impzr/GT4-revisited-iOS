@@ -20,8 +20,12 @@ checkout supplies both SDL's Java glue (`org.libsdl.app`) and the native
 library, so the two always match. The engine's root `CMakeLists.txt` builds
 `libmain.so`, which `GT3Activity` loads.
 
-It applies one change to SDL, `sdl-pipeline-cache.patch`: the Vulkan device
-keeps the pipelines it builds in a file in the user data folder
+Both the phone and Quest builds apply `sdl-vulkan-compute-sampling.patch` so
+Vulkan synchronizes texture sampling in compute shaders. Gradle supplies SDL
+directly to CMake, so `fetch-sdl.sh` applies the patch even for an existing checkout.
+
+The phone and tablet build also applies `sdl-pipeline-cache.patch`. The Vulkan
+device keeps the pipelines it builds in the user data folder
 (`vulkan_pipelines.cache`), so later starts skip building them again. A file
 from another GPU or driver version is not used.
 
@@ -66,6 +70,13 @@ and tilt, back button, home and resume (the race pauses), rotation,
 and the system file picker. On real devices: menus and races on a Galaxy A15
 5G (the low-end baseline) and other Android devices. Status and testing tips:
 [docs/dev/PLATFORMS.md](../docs/dev/PLATFORMS.md).
+
+To test the disc picker, cancel once, then pick an image and check that it opens again on
+the next launch. To test process recovery, leave Files in front, run
+`adb shell am kill org.gt3revisited.gt3r` and check that
+`adb shell pidof org.gt3revisited.gt3r` returns nothing. Choose an image in Files.
+The new process should log `Disc picker returned an image` once. A text file named
+`Test.iso` should show a disc error and let you choose again.
 
 ## Meta Quest (VR)
 

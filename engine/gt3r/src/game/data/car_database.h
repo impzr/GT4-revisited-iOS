@@ -39,6 +39,9 @@ struct GlbMaterialSettings;
 namespace gt3r::race {
 struct ModLamps;
 }
+namespace gt3r::scene {
+struct Texture;
+}
 
 namespace gt3r::data {
 
@@ -331,7 +334,11 @@ struct ModCar {
     // (name, RGB 0..1) in menu order.
     std::array<std::string, kCarScenes> model_files;
     const std::string& model_file(CarScene s) const { return model_files[size_t(s)]; }
-    std::string wheel; // rim (wheel/<label> on the disc); empty = the donor's
+    std::string wheel; // rim (wheel/<label> on the disc): the front's ([model] wheel_front, else wheel); empty = the donor's
+    std::string wheel_rear; // the rear's ([model] wheel_rear, else wheel); empty = the donor's
+    std::string tire;  // host path of the tires' picture ([model] tire, a PNG); empty = the donor's
+    // Host paths of one axle's own picture ([model] tire_front, tire_rear), in place of `tire` there; empty: `tire`
+    std::string tire_front, tire_rear;
     std::optional<DriverSide> driver_side; // the side its file gives (CarDatabase::driver_side)
     float model_lower = 0; // metres to move a glTF body down from its own ground line
     std::shared_ptr<const race::ModLamps> lamps; // [lamps]: a body of its own's lamp glows (race/car_lamp_list.h)
@@ -468,12 +475,18 @@ public:
     u16 add_unistring(std::string_view s) { return u16(unistr_.add(s)); }
     u16 add_string(std::string_view s) { return u16(paramstr_.add(s)); }
     void add_label(std::string_view l) { names_.add(l); }
-    void add_mod_car(ModCar m);
+    // tire_names: the [model] tire, tire_front and tire_rear values as written, for the Mods screen (ModCar::tire,
+    // tire_front and tire_rear are their host paths).
+    void add_mod_car(ModCar m, const std::array<std::string, 3>& tire_names = {});
     void rebuild() { decode(); }
     const std::vector<ModCar>& mod_cars() const { return mod_cars_; }
     const std::vector<ModMaker>& mod_makers() const { return mod_makers_; }
     void add_mod_maker(ModMaker m);
     const ModCar* mod_car(const std::string& label) const;
+    // Loaded on the first draw or when the Mods screen asks for warnings. Cars sharing a PNG share its pixels.
+    // `axle`: -1 the picture of [model] tire (ModCar::tire), 0 and 1 the front and rear axles' own (tire_front,
+    // tire_rear: null when not given).
+    std::shared_ptr<const scene::Texture> mod_car_tire(const ModCar& car, int axle = -1) const;
     // A course of a mod's own, from <mod>/courses/<label>.ini ([course] name, surface = tarmac | dirt, pictures): a record
     // in the course table, and its menu art in mod_courses(). Its course file is <label> in the disc's course folder
     // (the mod's files/courses/US/<label>), or the one its recipe builds (formats/course/course_recipe.h; [conditions]
@@ -494,8 +507,8 @@ public:
     void add_mod_car_error(std::string e) { mod_car_errors_.push_back(std::move(e)); }
     // Things a mod car or event shows differently than its author may expect (one line each, naming the file): textures
     // of a car's body the game draws white (gltf.h glb_image_warnings); what an event leaves out or changes
-    // (mod_events.h load_mod_event_files).
-    const std::vector<std::string>& mod_car_warnings() const { return mod_car_warnings_; }
+    // (mod_events.h load_mod_event_files). Asking for warnings also checks the mod cars' tire pictures.
+    const std::vector<std::string>& mod_car_warnings() const;
     void add_mod_car_warning(std::string w) { mod_car_warnings_.push_back(std::move(w)); }
 
 private:
@@ -526,7 +539,9 @@ private:
     std::vector<ModCourse> mod_courses_;
     std::vector<ModEvent> mod_events_;
     std::vector<std::string> mod_car_errors_;
-    std::vector<std::string> mod_car_warnings_;
+    struct TirePictures;
+    std::shared_ptr<TirePictures> mod_tires_;
+    mutable std::vector<std::string> mod_car_warnings_;
     std::string error_;
     bool unsupported_ = false;
 };

@@ -520,6 +520,11 @@ bool CarTurntable::draw(App& app, const SDL_FRect& dst, const data::CarDatabase&
                 if (!car.wheel.empty()) wheel_file = app.vfs()->read("wheel/" + car.wheel);
                 else if (!opt.body_mod.wheel.empty()) wheel_file = app.vfs()->read("wheel/" + opt.body_mod.wheel);
                 if (wheel_file) opt.wheel_override = *wheel_file;
+                // A fitted wheel goes on all four; else a mod car's own rear rim, when it has one.
+                if (!car.wheel.empty()) opt.body_mod.fit_wheel(car.wheel);
+                else if (opt.body_mod.own_rear_wheel() && !opt.body_mod.wheel_rear.empty())
+                    if (auto rear = app.vfs()->read("wheel/" + opt.body_mod.wheel_rear))
+                        opt.body_mod.rear_rim = std::make_shared<const Bytes>(std::move(*rear));
                 // A menu rim with nothing to draw: the race car's.
                 if (menu_model && !wheel_file)
                     opt.stand_in_rim = [&app, model = car.model] {
@@ -619,11 +624,11 @@ void add_arcade_cars(App& app, const data::CarDatabase& db, const game::GtData& 
         for (const game::GtData::ArcadeCar& a : list->second) {
             game::OnlineCar oc = game::online_car_from_arcade(db, a.label, 0);
             const data::Car* c = oc.car.empty() ? nullptr : db.car(oc.car);
-            if (!c) continue; // mod cars and labels this region lacks
+            if (!c) continue; // labels this region lacks
             std::string model = db.model_of(*c);
             if (model.empty() || !app.vfs()->exists("cars/day/" + model)) continue;
-            cars.push_back(PickerCar{c->label, ascii(c->latin_name.empty() ? c->label : c->latin_name), model, -1, false, c->maker, 0,
-                                     {}, a.label, k, {}});
+            cars.push_back(PickerCar{c->label, ascii(c->latin_name.empty() ? c->label : c->latin_name), model, -1,
+                                     db.mod_car(c->label) != nullptr, c->maker, 0, {}, a.label, k, {}});
         }
     }
 }

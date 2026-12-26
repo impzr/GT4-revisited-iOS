@@ -133,9 +133,10 @@ For textures, a texture pack (below) is easier: plain PNG pictures at any size, 
 A mod's `textures/` folder holds PNG pictures that replace the game's textures as the game
 loads them: car bodies and wheels, courses, prize models, menus, the race HUD and course map,
 the game's fonts and the race effects (sparks, tyre smoke, the sun's glare, wet-road streaks,
-course billboards). A picture can be any size up to 4096 x 4096: draw it at 2x or 4x the
-original for sharper textures. A texture keeps its place and size on screen; only its pixels
-change.
+course billboards). Each replacement can be up to 8192 pixels on either side and contain up to
+16,777,216 pixels in total. Both 8192 × 2048 and 4096 × 4096 fit. For a PCSX2 replacement of
+part of a texture, these limits also apply to the whole texture at the replacement's scale.
+A texture keeps its place and size on screen.
 
 **Quick start.**
 
@@ -729,13 +730,34 @@ A car can bring a body of its own instead, as a binary glTF file:
 ```ini
 [model]
 file = models/my_car.glb       ; relative to the mod folder
-wheel = ozw004_b               ; optional: a rim from the disc (gt3r --browse wheel/) or a mod wheel's label
+wheel = ozw004_b               ; optional: a rim from the disc (gt3r --browse wheel/) or a mod wheel's label (also wheel_front, wheel_rear)
+tire = models/tire.png         ; optional: the tires' own picture (see "The tires' picture"; also tire_front, tire_rear)
 lower_mm = 10                  ; optional: move the body down (negative = up) to fine-tune ride height
 
 [paints]                       ; in menu order; applied to the paint materials (pictures: "Liveries")
 Pearl White = #E9E9E6
 Ultra Red = #9B1B22
 ```
+
+`wheel` puts one rim on all four wheels. A car whose axles wear different rims
+(a Formula 1 car's narrow front and wide rear rims) gives each axle its own:
+
+```ini
+[model]
+wheel_front = my_front_rim     ; the front wheels
+wheel_rear = my_rear_rim       ; the rear wheels
+```
+
+Either one takes the place of `wheel` on its axle only; an axle with neither
+keeps the donor's rim. Each rim is sized to its own axle's tires (`[tires]
+front` and `rear`). A wheel bought at the wheel shop goes on all four wheels,
+as on any car. A rear rim the game cannot read leaves the donor's rim on the rear
+wheels, and the log says so.
+
+Online, a fitted wheel goes on all four wheels. Otherwise the car offers
+both mod rims, front first. One prompt lists the rims you lack and their
+combined download size. You can skip them and keep the rims available
+locally. Older games that support only one download see the first offer.
 
 GT3 keeps two kinds of model for each car: the menus' (dealers, garage, arcade
 car select) with an empty cockpit, and the races' with the driver in, one for
@@ -787,7 +809,7 @@ mode is **Mask** (Blender: "Alpha Clip") is cut out where its texture's alpha
 is under the cutoff, for grilles and spokes.
 
 The body is lit with GT3's car lighting and gets GT3's reflection pass on paint
-and glass. Wheels, tyres, the ground shadow and camera points still come from
+and glass. Wheels, tyres (but for their picture: "The tires' picture"), the ground shadow and camera points still come from
 the donor's car file; the shadow is stretched to the car's size. The lamp glows
 (the flares round the lamps at night and on the brake lamps) are the donor's
 too, unless the car file places them:
@@ -928,6 +950,75 @@ move, or to compare against.
 gt3tool car-lamps game.iso r34_gtr_v_99
 ```
 
+#### The tires' picture
+
+The game builds every car's tires itself, sized from `[tires]`, and paints them
+with the donor's tire picture. A car can bring a picture of its own instead
+(grooved treads, lettered sidewalls, rally tires), whether it has a body of
+its own or the donor's shell:
+
+```ini
+[model]
+tire = models/tire.png         ; relative to the mod folder
+```
+
+To see the layout on the donor's tires, choose **Save textures** on the Mods
+screen. Search `texture-dump/<serial>/textures.txt` for `menu/cars/<model>`
+(256 x 128 tires) or `cars/day/<model>` (128 x 64). Many cars share the same
+picture. The game saves it only once, under the first file that uses it.
+Use the key in the first column to find the PNG in the dump.
+
+Save your own picture at the path in `[model] tire`. To try an edit, leave the
+Mods screen open while you edit and return to the game. The next time you
+load the car it will use the updated picture.
+
+- **Down the picture**, across the tire: the top half is the tread, from its
+  inner edge (the top row) to the outer shoulder (the middle row); the next
+  eighth is the shoulder; the bottom three eighths are the outer sidewall, from
+  the shoulder down to the rim (the bottom row).
+- **Across the picture**, round the tire: it repeats as many times round as
+  the donor's picture does (twice for most of the disc's cars, once for
+  others, many of the race cars among them). The tread runs one way round the left
+  tires and the other way round the right ones; the sidewall reads the same
+  way on both. Each wheel starts at a different point in the picture.
+- It is drawn without mipmaps, as the disc's are (256 x 128 in the menus,
+  128 x 64 in races): a picture much larger than that shimmers. At most
+  2048 x 2048, PNG only.
+- The tire's shape, shine and lighting stay the donor's: a picture brings no
+  relief, only its colours.
+- Every tire of the car wears it: the menus', the race's at every distance,
+  and showroom wheels in races. It takes the place of a texture pack's picture
+  for the donor's tire.
+
+Each axle can wear a picture of its own, so the front and rear tires can have
+different treads (a 1998 Formula 1 car's three grooves in front and four at
+the rear, slicks on one axle, a wet-weather block pattern...):
+
+```ini
+[model]
+tire_front = models/tire_front.png ; the front tires
+tire_rear = models/tire_rear.png   ; the rear tires
+```
+
+`tire` still covers both axles; `tire_front` or `tire_rear` takes its place on
+that axle only, so a car can give `tire` and one of the two. Each picture
+follows the layout above. The tread is painted, not modelled: every tire keeps
+the donor's round shape, sized from `[tires]`, whatever its picture shows.
+
+A picture the game cannot draw (missing, not a PNG, too large) leaves the
+donor's tires (for `tire_front` or `tire_rear`: that axle on `tire`'s picture
+when the car gives one, else on the donor's); the Mods screen says so under the
+car, and so does the log. With both `tire_front` and `tire_rear` given, `tire`
+covers no axle: the game neither reads nor shares it.
+
+Online, the pictures go with the car to players who download it. A car whose
+tire picture the game cannot draw, or which names one file twice in different
+capitals (`Tire.png` and `tire.png`, also with a dealer picture or body), keeps
+its fallback on your own copy but is not shared: the lobby says which picture
+and why, and the other players see a substitute car. Games older than
+`tire_front` and `tire_rear` refuse a car that uses either, and their players
+also see a substitute car.
+
 ## Adding wheels
 
 New rims for the wheel shop, or for a mod car to wear. Each one is a file in
@@ -958,7 +1049,8 @@ picture = pictures/mesh_racer.png ; its 52 x 52 tile in the shop and the garage
   ```
 
 - **For sale:** `for_sale = no` keeps a wheel out of the shop, for a mod car
-  that wears it (`[model] wheel = mesh_racer` in the car's file). Such a wheel
+  that wears it (`[model] wheel = mesh_racer` in the car's file, or
+  `wheel_front` / `wheel_rear` for one axle). Such a wheel
   needs no brand.
 - **Price:** every wheel costs what the disc's do (500 Cr).
 
@@ -1015,6 +1107,30 @@ The menus take `menu`, else `model`, else `race`; races take `race`, else
 `model`, else `menu`. Name a material `chrome` or `metal` to give it the shine
 and reflections of polished rims, and `paint` or `body` for a painted, glossy finish in the colour you give it.
 The tyre comes from the car, as with the disc's wheels.
+
+In races a mod rim spins sharp, or close up with "Showroom wheels in races" on,
+blurred by turned copies of itself (the disc's race rims blur by turning their
+one round picture, which a model's textures are not).
+
+A glTF race rim can have a turning rim of its own, drawn in its place once the
+wheel turns fast (from the same speed at which the disc's rims on the other
+cars switch to their spinning picture), on every car, yours included (in the
+main view; the mirrors show the race rim):
+
+```ini
+[wheel]
+race = models/rim_race.glb
+race_blur = models/rim_race_blur.glb ; relative to the mod folder
+```
+
+Make it as the race rim (the same unit size, axle and outer face), with its
+spokes smeared round the wheel as a fast-turning rim looks: for example the
+race rim with its spokes replaced by a see-through disc of their blurred
+colours. A `[shape]` does not reshape it. It is drawn in races only, not close
+up with "Showroom wheels in races" on (the turned copies blur that rim), and
+not when the race rim is one of the disc's (`disc:`): those turn their own
+spinning picture. Gran Turismo 4 Revisited reads the same key. A turning rim
+the game cannot read leaves the race rim turning as it is (the log says so).
 
 ### Reshaping a rim
 
@@ -1388,6 +1504,8 @@ or the game's completion.
 [event]
 title = Hot Hatch Cup
 description = Three rounds for front-wheel-drive hatchbacks.
+title.SP = Copa Hot Hatch                ; optional: the title in one language of the menus (see below)
+description.SP = Tres carreras para compactos de tracción delantera.
 picture = pictures/hot_hatch_cup.png   ; relative to the mod folder; 640x448 shown
 icon = pictures/hot_hatch_cup_icon.png ; the strip button, 51x27 shown (default: the picture)
 league = r/beginner/beginner           ; the league page on the race map (see below)
@@ -1441,6 +1559,22 @@ skill = hard
 opponents = r34_gtr_v_99   ; a lineup of its own (single races only)
 ```
 
+- `title.<code>` and `description.<code>` are the title and description in one
+  language of the menus: `JP`, `US`, `GB` (or `BR`), `FR`, `DE` (or `GR`), `IT`,
+  `ES` (or `SP`), `PT`, `KR`, `CN` or `TW`, in any case. The menus show their
+  translation when available. US and British English can fall back to each
+  other. A missing translation uses `title` or `description`. Save the file as
+  UTF-8. GT Mode can only show characters supported by the disc's fonts.
+  The Mods screen warns about unknown language codes.
+- Gran Turismo 4 Revisited reads the same keys and uses `level` (`easy`,
+  `normal`, `hard`) for rally tickets. GT3 keeps the key without displaying
+  a difficulty label. The Event creator edits `title` and `description` and
+  preserves the translations and difficulty when it saves.
+- An event's race codes come from its mod's and file's names (`X<mod>_<file>`,
+  letters and digits kept, the rest `_`), and its results in the save go by
+  them: renaming the file starts the event afresh. Two files whose codes come
+  out the same (`cup-1.ini` and `cup_1.ini` in one mod) are not both loaded: the
+  first keeps its codes, and the Mods screen gives the other's reason.
 - Up to 10 races, `[race1]` to `[race10]`, and up to 31 opponents per race (32
   cars with yours; a pool holds up to 32 cars). The original's races have 6 cars;
   a bigger field lines up behind the course's own grid, two by two along its

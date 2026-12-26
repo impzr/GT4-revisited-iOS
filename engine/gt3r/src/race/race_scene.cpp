@@ -416,6 +416,13 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
     opt.showroom_car = showroom_car;
     opt.showroom_wheel = showroom_wheel;
     opt.stand_in_rim = std::move(stand_in_rim);
+    // A stand-in can be a different format from the requested wheel. Its bytes live in cache
+    // or the input files until we read the spinning image below.
+    std::array<ByteSpan, 2> rim_file; // (each axle's)
+    opt.on_race_rim = [&](int lod, int axle, ByteSpan rim) {
+        if (is_glb_rim(rim)) glb_rim_lods_[size_t(axle)] |= 1u << lod;
+        else rim_file[size_t(axle)] = rim;
+    };
     opt.other_tyre = std::move(other_tyre);
     opt.even_menu_rim_light = true; // the rims turn (issue 272)
     showroom_rims_ = CarFile::is_car(showroom_car); // (load_car_model's test for LOD 0's menu wheels)
@@ -432,6 +439,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
     scene::Model lit;
     opt.brake_body = &lit;
     scene::Model car = load_car_model(car_file, opt, model);
+    opt.on_race_rim = {};
     opt.clut_sets = nullptr; // (the other builds below: none)
     opt.brake_body = nullptr;
     for (const scene::Mesh& m : car.meshes) lods_ = std::max(lods_, m.lod + 1);
@@ -512,7 +520,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
     // The wheels' effects (race/wheel_fx.h): the tyre's GTTR fields, the brake records, and the
     // rim's images in the wheel file's texture table (GTM1 +0x34, table 0: entry 1 the rim,
     // entry 2 the spinning rim GT3 shows on the other cars' fast wheels).
-    std::optional<scene::Texture> rim_spin;
+    std::array<std::optional<scene::Texture>, 2> rim_spin; // (each axle's)
     try {
         CarFile f = CarFile::parse(car_file);
         if (f.tire.size() >= 0x1C) {
@@ -521,21 +529,27 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
             std::memcpy(&tyre_shininess_, &sh, 4);
         }
         brake_records_ = parse_brake_records(f.info);
-        // (A mod wheel's glTF rim has no texture table: no spinning picture, its turned copies blur it.)
-        const ByteSpan rim_file = unwrap_rim(wheel_file.empty() ? f.wheel : ByteSpan(wheel_file)); // (a reshaped rim's own)
-        const gtm1::Gtm1 none;
-        const gtm1::Gtm1& g = is_glb_rim(rim_file) ? none : cache.model(WheelFile::parse(rim_file).gtm1);
-        auto set_image = [&](size_t entry) -> std::optional<scene::Texture> {
-            if (g.texset_tables.empty() || g.texset_tables[0].size() <= entry) return std::nullopt;
-            const u32 k = g.texset_tables[0][entry];
-            if (k >= g.texsets.size() || g.texsets[k] >= g.data.size()) return std::nullopt;
-            std::vector<scene::Texture> t;
-            cache.texture_set(g.data.subspan(g.texsets[k]), t, "rim_", 0, nullptr, true, nullptr, nullptr, false);
-            if (t.empty()) return std::nullopt;
-            return t[0];
-        };
-        if (std::optional<scene::Texture> rim = set_image(1)) rim_width_ = rim->width;
-        rim_spin = set_image(2);
+        // Each axle's rim (the front's and the rear's are the same file unless the car gives the rear its own). A glTF
+        // rim has no wheel texture table.
+        for (size_t a = 0; a < 2; ++a) {
+            const gtm1::Gtm1 none;
+            const gtm1::Gtm1& g = rim_file[a].empty() ? none : cache.model(WheelFile::parse(rim_file[a]).gtm1);
+            auto set_image = [&](size_t entry) -> std::optional<scene::Texture> {
+                if (g.texset_tables.empty() || g.texset_tables[0].size() <= entry) return std::nullopt;
+                const u32 k = g.texset_tables[0][entry];
+                if (k >= g.texsets.size() || g.texsets[k] >= g.data.size()) return std::nullopt;
+                std::vector<scene::Texture> t;
+                cache.texture_set(g.data.subspan(g.texsets[k]), t, "rim_", 0, nullptr, true, nullptr, nullptr, false);
+                if (t.empty()) return std::nullopt;
+                return t[0];
+            };
+            if (a == 1 && rim_file[1].data() == rim_file[0].data() && rim_file[1].size() == rim_file[0].size()) {
+                rim_width_[1] = rim_width_[0], rim_spin[1] = rim_spin[0];
+                break;
+            }
+            if (std::optional<scene::Texture> rim = set_image(1)) rim_width_[a] = rim->width;
+            rim_spin[a] = set_image(2);
+        }
     } catch (const std::exception& e) {
         LOG_WARN("Car %s: wheel effects: %s", model.c_str(), e.what());
     }
@@ -546,6 +560,7 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
         ro.lod = 0, ro.effects = false, ro.morphs = nullptr;
         ro.showroom_car = {}, ro.showroom_wheel = {}, ro.other_tyre = {};
         ro.body = false, ro.body_mod = {}, ro.livery.reset(), ro.resolve_paint = false; // (only the wheels are taken)
+        ro.body_mod.wheel = body_mod.wheel, ro.body_mod.wheel_rear = body_mod.wheel_rear, ro.body_mod.rear_rim = body_mod.rear_rim;
         race_wheels = scene::extract(load_car_model(car_file, ro, model),
                                      [](const scene::Mesh& m) { return m.name.rfind("wheel_", 0) == 0; });
     }
@@ -573,9 +588,9 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
             rim_discs_[size_t(i)] = rim_disc(showroom_rim_[size_t(i)]);
         }
         if (!rim.meshes.empty()) {
-            if (rim_spin) {
-                rim_spin_texture_ = int(rim.textures.size()); // (the same index in every wheel's model)
-                rim.textures.push_back(*rim_spin);
+            if (const std::optional<scene::Texture>& spin = rim_spin[size_t(axle)]) {
+                rim_spin_texture_[size_t(axle)] = int(rim.textures.size()); // (the same index in the axle's wheels' models)
+                rim.textures.push_back(*spin);
             }
             rims_[size_t(i)] = parts.of(std::move(rim));
         }
@@ -596,6 +611,36 @@ CarVisual::CarVisual(render::GpuContext& ctx, ByteSpan car_file, const std::stri
         scene::Model band = hub_model(n + "_band");
         if (!band.meshes.empty()) bands_[size_t(i)] = parts.of(std::move(band));
     }
+    // The turning rims (CarBodyMod::rim_blur), for the axles whose glTF race rim has one: built as the race rims are,
+    // in the same place, at the LODs the axle's rim is a glTF one at.
+    const auto& blur = body_mod.rim_blur;
+    if (blur[0] || blur[1]) try {
+            CarModelOptions bo;
+            bo.cache = &cache;
+            bo.lod = -1;
+            bo.body = false;
+            bo.wheel_spec = ws;
+            bo.frame_alpha_reflection = build.frame_alpha_reflection;
+            bo.wheel_override = *(blur[0] ? blur[0] : blur[1]);
+            if (blur[0] && blur[1] && blur[0] != blur[1]) {
+                bo.body_mod.wheel = "front", bo.body_mod.wheel_rear = "rear";
+                bo.body_mod.rear_rim = blur[1];
+            }
+            const scene::Model turning = load_car_model(car_file, bo, model + "_turning");
+            for (int i = 0; i < 4; ++i) {
+                const size_t axle = size_t(i >> 1);
+                if (!blur[axle]) continue;
+                const render::Vec3 c = wheel_center_[size_t(i)];
+                scene::Model rim = scene::extract(turning, [&](const scene::Mesh& m) {
+                    return m.name == kWheelNames[i] && m.lod >= 0 && m.lod < 32 && (glb_rim_lods_[axle] >> m.lod & 1u);
+                });
+                for (scene::Mesh& m : rim.meshes)
+                    for (scene::Vertex& v : m.vertices) v.pos[0] -= c.x, v.pos[1] -= c.y, v.pos[2] -= c.z;
+                if (!rim.meshes.empty()) turning_rims_[size_t(i)] = parts.of(std::move(rim));
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN("Car %s: turning rim: %s; the rims turn as they are", model.c_str(), e.what());
+        }
 }
 
 void CarVisual::set_brake_parts(const BrakeParts& bin) {
@@ -801,7 +846,7 @@ bool CarVisual::add_mirror_items(std::vector<render::DrawItem>& items, const sim
     return true;
 }
 
-CarVisual::WheelLook CarVisual::wheel_look(int i, const render::Mat4& at, const render::Mat4& hub,
+CarVisual::WheelLook CarVisual::wheel_look(int i, int lod, const render::Mat4& at, const render::Mat4& hub,
                                            const sim::WheelState& w, const CarLook& look) const {
     WheelLook out;
     if (!look.wheels) return out;
@@ -823,13 +868,7 @@ CarVisual::WheelLook CarVisual::wheel_look(int i, const render::Mat4& at, const 
     // The blur's turn, from the wheel centre's movement on screen since the last frame.
     float turn = 0;
     if (v.blur && look.wheel_track) {
-        const render::Mat4 vp = v.proj * v.view;
-        const render::Vec3 c = vp.transform_point(centre);
-        const float cw = vp.at(3, 0) * centre.x + vp.at(3, 1) * centre.y + vp.at(3, 2) * centre.z + vp.at(3, 3);
-        std::array<float, 2>& last = look.wheel_track->ndc[size_t(i)];
-        const std::array<float, 2> ndc = std::fabs(cw) > 1e-6f ? std::array<float, 2>{c.x / cw, c.y / cw} : last;
-        const float moved = std::hypot(ndc[0] - last[0], ndc[1] - last[1]);
-        last = ndc;
+        const float moved = hub_moved_on_screen(look.wheel_track->ndc[size_t(i)], v.proj * v.view, centre);
         turn = wheel_blur_turn(w.spin_step, moved, v.env);
     }
     if (turn == 0) return out;
@@ -839,8 +878,9 @@ CarVisual::WheelLook CarVisual::wheel_look(int i, const render::Mat4& at, const 
     }
     if (detail < 3) out.turn = turn;
     if (outer && detail < 3) {
-        if (look.focus) out.rim = 1, out.rim_angles = rim_blur_angles(turn, right);
-        else if (rim_spin_texture_ >= 0 && rim_spinning_image(turn)) out.rim = 2;
+        const bool glb = (glb_rim_lods_[axle] & (1u << lod)) != 0;
+        out.rim = rim_blur(look.focus, glb, rim_spin_texture_[axle] >= 0, turn, turning_rims_[size_t(i)] != nullptr);
+        if (out.rim == 1) out.rim_angles = rim_blur_angles(turn, right);
     }
     return out;
 }
@@ -893,7 +933,7 @@ void CarVisual::add_body_items(std::vector<render::DrawItem>& items, const sim::
         const render::Mat4 at = world * render::translate(c);
         const render::Mat4 hub = at * render::rotate_y(-w.steer_angle) * render::rotate_z(camber);
         const render::Mat4 spun = hub * render::rotate_x(-w.spin_angle);
-        const WheelLook wl = wheel_fx ? wheel_look(i, at, hub, w, look) : WheelLook{};
+        const WheelLook wl = wheel_fx ? wheel_look(i, lod, at, hub, w, look) : WheelLook{};
         // GT3's order: the tyre, the rotor and caliper, the tyre's black faces with the rotor's
         // glow, then the rim. The parts are drawn whole before the tyre's opaque faces (in_order),
         // which then cover the caliper's soft shadow where it wrote no depth, as in GT3.
@@ -925,17 +965,18 @@ void CarVisual::add_body_items(std::vector<render::DrawItem>& items, const sim::
         }
         if (const render::GpuModel* rim = rims_[k].get()) {
             const int rim_fx = modelled ? 0 : wl.rim;
+            if (rim_fx == 3) rim = turning_rims_[k].get(); // (a glTF rim's turning rim)
             render::DrawItem it = styled({rim, spun, lod});
             if (modelled && look.spin_copies) it.spin_turn = wl.turn;
             if (rim_fx == 1) {
                 it.wheel_blur = 2;
-                it.wheel_blur_lod = rim_blur_lod(rim_width_);
+                it.wheel_blur_lod = rim_blur_lod(rim_width_[k >> 1]);
                 // GT3 tests the blurred image's own alpha (the spokes' coverage x 0x80) at the rim
                 // programs' AREF 0x20; our rims' cut-out copies (alpha 0 or 1) average to the coverage.
                 it.wheel_blur_alpha_ref = 0x20 / 128.0f;
                 it.wheel_steps = wl.rim_angles;
             } else if (rim_fx == 2) {
-                it.texture = rim->textures()[size_t(rim_spin_texture_)].texture;
+                it.texture = rim->textures()[size_t(rim_spin_texture_[k >> 1])].texture;
             }
             items.push_back(it);
             // The copies' filter mask (ours): the rim's disc and sidewall for the face towards the

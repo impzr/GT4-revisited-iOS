@@ -29,6 +29,7 @@
 #include "render/shaders/generated/cinema_half_prep_frag.h"
 #include "render/shaders/generated/cinema_light_cull_comp.h"
 #include "render/shaders/generated/cinema_lighting_frag.h"
+#include "render/shaders/generated/cinema_lighting_nort_frag.h"
 #include "render/shaders/generated/cinema_mblur_frag.h"
 #include "render/shaders/generated/cinema_mblur_tile_frag.h"
 #include "render/shaders/generated/cinema_part_spawn_comp.h"
@@ -487,7 +488,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
     relp(pipe_aux_back_), relp(pipe_aux_none_), relp(pipe_aux_front_);
     relp(pipe_aux_opaque_back_), relp(pipe_aux_opaque_none_), relp(pipe_aux_opaque_front_), relp(pipe_emissive_);
     relp(pipe_csm_back_), relp(pipe_csm_none_), relp(pipe_shadow_eval_);
-    relp(pipe_lighting_), relp(pipe_ssgi_);
+    relp(pipe_lighting_), relp(pipe_lighting_nort_), relp(pipe_ssgi_);
     relp(pipe_gtao_), relp(pipe_veil_), relp(pipe_spray_), relp(pipe_spray_drops_), relp(pipe_spray_comp_), relp(pipe_bilat_ao_), relp(pipe_bilat_hdr_), relp(pipe_bilat_rgba16f_);
     relp(pipe_half_prep_), relp(pipe_half_hdr_);
     relp(pipe_dof_), relp(pipe_dof_comp_), relp(pipe_dof_coc_), relp(pipe_mblur_tile_), relp(pipe_mblur_);
@@ -498,7 +499,7 @@ void CinemaPipelines::release(SDL_GPUDevice* dev) {
     relc(pipe_rt_shadow_), relc(pipe_rt_reflect_), relc(pipe_rt_gi_), relc(pipe_rt_temporal_);
 
     rels(vs_quad_), rels(vs_aux_), rels(fs_aux_), rels(fs_aux_opaque_), rels(vs_emissive_), rels(fs_emissive_), rels(vs_shadow_), rels(fs_shadow_), rels(fs_shadow_eval_);
-    rels(fs_lighting_), rels(fs_ssgi_), rels(fs_gtao_), rels(fs_veil_), rels(vs_spray_), rels(fs_spray_), rels(fs_spray_drop_), rels(fs_spray_comp_), rels(fs_bilat_);
+    rels(fs_lighting_), rels(fs_lighting_nort_), rels(fs_ssgi_), rels(fs_gtao_), rels(fs_veil_), rels(vs_spray_), rels(fs_spray_), rels(fs_spray_drop_), rels(fs_spray_comp_), rels(fs_bilat_);
     rels(fs_half_prep_), rels(fs_half_hdr_);
     rels(fs_dof_), rels(fs_mblur_tile_), rels(fs_mblur_);
     rels(fs_bloom_down_), rels(fs_bloom_up_), rels(fs_composite_);
@@ -571,6 +572,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     fs_shadow_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_frag), false, 1, 1);
     fs_shadow_eval_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_shadow_eval_frag), false, 5, 1);
     fs_lighting_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_frag), false, 10, 1);
+    fs_lighting_nort_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_lighting_nort_frag), false, 10, 1);
     fs_ssgi_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_ssgi_frag), false, 4, 1);
     fs_gtao_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_gtao_frag), false, 2, 1);
     fs_veil_ = ctx.create_shader(GT3R_SHADER_CODE(cinema_veil_frag), false, 2, 1);
@@ -590,7 +592,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
 
     if (!vs_quad_ || !vs_aux_ || !fs_aux_ || !fs_aux_opaque_ || !vs_emissive_ || !fs_emissive_ ||
         !vs_shadow_ || !fs_shadow_ || !fs_shadow_eval_ ||
-        !fs_lighting_ || !fs_ssgi_ || !fs_gtao_ || !fs_veil_ || !vs_spray_ || !fs_spray_ || !fs_spray_drop_ ||
+        !fs_lighting_ || !fs_lighting_nort_ || !fs_ssgi_ || !fs_gtao_ || !fs_veil_ || !vs_spray_ || !fs_spray_ || !fs_spray_drop_ ||
         !fs_spray_comp_ || !fs_bilat_ || !fs_half_prep_ || !fs_half_hdr_ || !fs_dof_ || !fs_mblur_tile_ ||
         !fs_mblur_ || !fs_bloom_down_ || !fs_bloom_up_ || !fs_composite_) {
         return fail("shader");
@@ -833,6 +835,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     pipe_half_hdr_ = make_quad_pipe(dev, vs_quad_, fs_half_hdr_, kHdrRgb);
     pipe_shadow_eval_ = make_quad_pipe(dev, vs_quad_, fs_shadow_eval_, kCol);
     pipe_lighting_ = make_quad_pipe(dev, vs_quad_, fs_lighting_, kHdrRgb);
+    pipe_lighting_nort_ = make_quad_pipe(dev, vs_quad_, fs_lighting_nort_, kHdrRgb);
     pipe_ssgi_ = make_quad_pipe(dev, vs_quad_, fs_ssgi_, kHdrRgb);
     pipe_gtao_ = make_quad_pipe(dev, vs_quad_, fs_gtao_, kCol);
     pipe_bilat_ao_ = make_quad_pipe(dev, vs_quad_, fs_bilat_, kCol);
@@ -866,7 +869,7 @@ bool CinemaPipelines::build(GpuContext& ctx, const std::atomic<bool>& stop) {
     if (stop || !pipe_aux_back_ || !pipe_aux_none_ || !pipe_aux_front_ || !pipe_aux_opaque_back_ || !pipe_aux_opaque_none_ ||
         !pipe_aux_opaque_front_ || !pipe_emissive_ || !pipe_csm_back_ || !pipe_csm_none_ ||
         !pipe_half_prep_ || !pipe_half_hdr_ || !pipe_light_cull_ ||
-        !pipe_shadow_eval_ || !pipe_lighting_ || !pipe_ssgi_ || !pipe_gtao_ || !pipe_veil_ || !pipe_spray_ ||
+        !pipe_shadow_eval_ || !pipe_lighting_ || !pipe_lighting_nort_ || !pipe_ssgi_ || !pipe_gtao_ || !pipe_veil_ || !pipe_spray_ ||
         !pipe_spray_drops_ || !pipe_spray_comp_ || !pipe_bilat_ao_ || !pipe_bilat_hdr_ || !pipe_bilat_rgba16f_ || !pipe_dof_ ||
         !pipe_dof_comp_ || !pipe_dof_coc_ || !pipe_mblur_tile_ || !pipe_mblur_ || !pipe_bloom_down_ || !pipe_bloom_up_ ||
         !pipe_composite_ || !pipe_autoexp_ ||
@@ -1399,6 +1402,26 @@ void CinemaPass::encode_aux(SDL_GPUCommandBuffer* cmd, const Mat4& view, const M
     SDL_EndGPURenderPass(pass);
 }
 
+CarEmission car_emission(const DrawItem& item, const scene::Primitive& prim, bool rt_on) {
+    if ((prim.flags & (scene::kEnvironmentMap | scene::kDestAlphaAdd | scene::kGlass |
+                       scene::kDepthOnly | scene::kAlphaOnly | scene::kMultiplyDest)) || prim.env_kind != 0)
+        return {};
+
+    // Per-triangle reflections leave the body and rim glints as plain additive draws (#816).
+    // Only pre-lit effects like hot rotors can glow from their texture and vertex colors alone.
+    if (prim.flags & scene::kUnlit) {
+        if (item.cinema_class == 3 && (prim.flags & scene::kAdditive)) return {CarEmission::Glow};
+        return {};
+    }
+    const auto& m = prim.material;
+    if (!m.valid) return {};
+    const Vec3 rgb{m.emission[0] + m.lamp_emission[0] * item.lamp,
+                   m.emission[1] + m.lamp_emission[1] * item.lamp,
+                   m.emission[2] + m.lamp_emission[2] * item.lamp};
+    if (std::max({rgb.x, rgb.y, rgb.z}) <= (rt_on ? 0.25f : 0.45f)) return {};
+    return {CarEmission::Lamp, rgb};
+}
+
 void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_target, const Mat4& view,
                                  const Mat4& proj, const Vec3& eye, std::span<const DrawItem> items,
                                  const DrawOptions& opt) {
@@ -1456,20 +1479,9 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
             int pushed_vert = -1; // is_add of the uniforms pushed for this mesh
             for (const scene::Primitive& prim : mesh.primitives) {
                 if (prim.index_count == 0) continue;
-                // Reflection, clearcoat, depth-only, alpha-only, and multiply passes are not emissive.
-                if ((prim.flags & (scene::kEnvironmentMap | scene::kDestAlphaAdd | scene::kGlass |
-                                   scene::kDepthOnly | scene::kAlphaOnly | scene::kMultiplyDest)) ||
-                    prim.env_kind != 0)
-                    continue;
-                // Additive glows (brake rotors, exhaust flames) come from accessory items (cinema_class 3), not bodies.
-                const bool is_add = (item.cinema_class == 3) && (prim.flags & scene::kAdditive) != 0;
-                float er = 0.0f, eg = 0.0f, eb = 0.0f;
-                if (!is_add && prim.material.valid && !(prim.flags & scene::kUnlit)) {
-                    er = prim.material.emission[0] + prim.material.lamp_emission[0] * item.lamp;
-                    eg = prim.material.emission[1] + prim.material.lamp_emission[1] * item.lamp;
-                    eb = prim.material.emission[2] + prim.material.lamp_emission[2] * item.lamp;
-                }
-                if (!is_add && std::max({er, eg, eb}) <= (rt_on ? 0.25f : 0.45f)) continue;
+                const CarEmission emission = car_emission(item, prim, rt_on);
+                if (emission.mode == CarEmission::None) continue;
+                const bool is_add = emission.mode == CarEmission::Glow;
 
                 begin_if_needed();
                 if (item.model != bound_model) {
@@ -1517,9 +1529,9 @@ void CinemaPass::encode_emissive(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* hdr_
                 fu.cam_pos[1] = eye.y;
                 fu.cam_pos[2] = eye.z;
                 fu.cam_pos[3] = is_add ? 1.0f : 0.0f;
-                fu.emission[0] = er;
-                fu.emission[1] = eg;
-                fu.emission[2] = eb;
+                fu.emission[0] = emission.rgb.x;
+                fu.emission[1] = emission.rgb.y;
+                fu.emission[2] = emission.rgb.z;
                 fu.emission[3] = (prim.flags & scene::kAlphaTest) ? (prim.alpha_ref >= 0.0f ? prim.alpha_ref : opt.alpha_ref) : -1.0f;
                 fu.params[0] = item.tint;
                 fu.params[1] = item.alpha;
@@ -2219,7 +2231,7 @@ void CinemaPass::encode(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* src_color, SD
         const auto ct = targets.color(hdr_a_);
         SDL_GPURenderPass* p = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
         set_vp(p, pw, ph);
-        SDL_BindGPUGraphicsPipeline(p, pipe_lighting_);
+        SDL_BindGPUGraphicsPipeline(p, rt_active ? pipe_lighting_ : pipe_lighting_nort_);
 
         SDL_GPUTexture* dn_b = aux_dn_ ? aux_dn_ : ctx_.white_texture();
         SDL_GPUTexture* vm_b = aux_vm_ ? aux_vm_ : ctx_.white_texture();
