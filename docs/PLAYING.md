@@ -26,6 +26,16 @@ Please do not send these reports to TheAdmiester or the Spec II maintainers.
 Spec II and the Online Public Test share a disc ID. GT4 Revisited keeps Spec II data under
 `spec-ii/` in your save folder so the two games have separate saves, options, replays and photos.
 
+Press Start on the Gran Turismo Mode map to open *Spec II Settings*. In *Online battle*, each
+player keeps their own camera views, *Loose Chase Camera* setting, gauge mode and transmission volume.
+The lobby also reads the saved settings for oversteer ASM, understeer ASM and traction control.
+
+Choose *Driving assists* under *Your car* to set each assist separately. *Default* follows Spec II.
+If Spec II leaves an assist to the car, an existing online *Off* setting still applies. Choose *Car setup*
+to use the car's own level, *On* for level 1 or *Off* to disable it. The lobby remembers these choices
+for Spec II online races and leaves your garage car and save alone. You can use these assists in a
+*Stock settings only* lobby. Other tuning changes still count.
+
 ## Starting
 
 1. Start `gt4r` and choose *Open disc image* (Enter or Cross). Select a Gran Turismo 4 or Gran Turismo 4
@@ -75,6 +85,9 @@ Spec II and the Online Public Test share a disc ID. GT4 Revisited keeps Spec II 
    moves the focus there and a second one chooses it (a mouse's hover focuses, so one click chooses); a list or a row of
    cars or courses follows a drag or the wheel, a scroll box's arrows step it, Gran Turismo mode's map follows a drag;
    the right button goes back, and a tap on a page with nothing to choose (the opening movie) is Start.
+   In Spec II, move the right stick up or down (Page Up or Page Down on a keyboard) to zoom in or out on a showroom car.
+   You can also scroll the wheel over the car or spread and pinch two fingers there. The view stays at that zoom until
+   you move the stick or leave the page. Scrolling over the thumbnails still changes cars.
 5. The *Car database* lists every car of the disc (by maker, name, power, price or year: Square, or the *Order* button) with
    its picture and four tabs: *Specifications* (the dealer's spec sheet in the game's units for the disc's region, then the
    wheelbase, gears, tires and more), *Power & torque* (the engine's curves as the settings pages chart them), *Tune shop
@@ -159,9 +172,14 @@ what a computer's devices need: which device drives; the race controls, Modern (
 original (the race reads the menu buttons, each doing what it does on the console's pad in a new game; the race controls
 show which inputs drive what, and changing one makes Custom from it plus the change, asking first when that replaces a kept
 Custom set) or
-your own bindings (Custom, once there are any); the steering's dead zone and response; the rumble, Off (the game's own
+your own bindings (Custom, once there are any); the steering's dead zone and response; *Mouse steering* (computers: the
+arrow's place across the window steers like a wheel, its middle straight ahead, and with the pedals the left button
+accelerates and the right one brakes; it adds to the controls in use, and its width is how much of the window the mouse
+crosses from lock to lock; while you drive the arrow stays in view and in the window, and a pause lets it go; the PIT STOP menu is then chosen with
+the controller, the keyboard or a finger, not the mouse); the
+rumble, Off (the game's own
 vibration option), Modern (Automatic is Modern too: hits, rough ground, kerbs, slides, on both motors) or Gran
-Turismo 4 original (the console's one level on the large motor, as the game sends it); *Steering (the game's own
+Turismo 4 original (the console's one level on the large motor, as the game sends it), and its strength (0 to 200 %); *Steering (the game's own
 options)*: active steering, the GT FORCE and Driving Force steering type (Amateur to Simulation), the Driving Force
 Pro's power assist and force strength; the triggers' effects (a
 DualSense's brake resistance and a buzz under the throttle at the edge of grip, each with its strength, an Xbox pad's
@@ -179,7 +197,10 @@ page (a backup first, in the save folder's `backups/`). The rest is kept in `con
 ```
 [player1]
 race = modern            ; modern | original
+mouse_steering = off     ; off | steer | pedals (computers)
+mouse_steering_width = 0.50 ; the part of the window's width from lock to lock, 0.1 .. 1
 rumble = auto            ; auto (Modern) | modern | original
+rumble_strength = 1.00   ; 0 .. 2 (0: none)
 [wheel]
 kind = driving_force_pro ; driving_force_pro (900 degrees) | driving_force (200 degrees)
 rotation = 900           ; how far your wheel turns, lock to lock, as its own driver has it
@@ -217,6 +238,12 @@ shows which renderer the app chose.
   default (Full on computers, Reduced on phones and tablets), from the next race; the draw distance in races (Original: the game's own; Unlimited: the rest of the course too, in races and replays, for
   more work each frame); showroom wheels in races (cars up close get the detailed rims and tires of the car menus; off: the race
   wheels, flat rims with painted spokes; on except on phones and tablets); the 3D renderer.
+
+  On Android phones and tablets, *Thermal control* defaults to *Automatic*. The game leaves the starting refresh
+  rate to Android. If the device warms up or a race or replay consistently misses frames, the game can lower its
+  frame rate in steps. It tries a faster rate again once the device cools and has had time to recover. Your
+  *Frame rate* setting stays the same. Choose *Off* to leave temperature management entirely to Android.
+
 - *Audio* lets you select an output device, adjust music and effects separately, and choose how the app
   sends rear channels to a surround decoder. Both volume sliders default to 100%, which preserves the
   levels in the game options. See *Your music* below to add songs.
@@ -257,6 +284,7 @@ aspect = fill            ; fill | 16:9 | 4:3
 stretch_images_to_16_9 = auto ; auto (on with a mod drawn for a 16:9 TV) | on | off
 vsync = on               ; on | off
 limit_60fps = off        ; on: about 60 frames a second on a faster display
+thermal = auto           ; auto | off (Android phones and tablets)
 show_fps = off           ; on | off
 fps_resolution = off     ; on: the frame rate counter shows the 3D resolution too (Developer tools)
 gamma = 1.00             ; 0.50 .. 2.00
@@ -316,7 +344,8 @@ the one higher in the list wins. *Move up* and *Move down* change its `priority`
 
 Each mod has a `mods/<name>/mod.ini` file with a `[mod]` section for `name`, `version`, `author`,
 `description`, `priority` and `discs`. Put new or replacement files under `files/` using the same paths
-as on the disc. Put texture replacements under `textures/` as PNG files up to 4096 pixels per side.
+as on the disc. Put texture replacements under `textures/` as PNG files. Each picture can be up to
+8192 pixels on either side and contain up to 16,777,216 pixels in total. Both 8192 × 2048 and 4096 × 4096 fit.
 *Export textures* saves car, course and character textures with the filenames the game expects.
 Use `gt4tool textures <disc> <folder> car/lod/fdeu0006` to export a smaller selection.
 Changes apply the next time the game loads a texture. Packs can replace
@@ -364,9 +393,28 @@ why one is not in the game, and what of its file this game does otherwise.
   one, the Clubman Cup in Professional, GT All Stars in Extreme, in Endurance and Rally the disc's first race of the hall run
   over a number of laps (Grand Valley 300 km and Citta d'Aria's first rally race on the US disc), and the Sunday Cup
   elsewhere). Without a `picture`, the event's flyer is its base race's. There is no
-  entry fee, as for the game's own events. `prize_cars`: the first car is the event's prize, given on the map's present
-  page once the event is won, as the game's own events' cars are (this game has no roulette of prize cars). It may be a
-  mod car of another mod, one sold at no dealer (`[dealer] for_sale = no`) too: a car pack and an event pack together.
+  entry fee, as for the game's own events. `prize_cars`: one to four cars, each `label` or `label:paint`
+  (without a paint, a random one), given on the map's present page. One car is given as the game's own events' cars are:
+  on every win of a championship, once for single races. Two to four go to Gran Turismo 3's roulette, which this game's
+  own events don't have: it stops on one of them, the car you get, on every win of the championship or of an event of one
+  race (a car named twice comes up twice as often). With Spec II's prize car randomizer on there is no roulette: that draw
+  gives the car, from all of the game's, as for its own events. Single races of more than one race give one car, the first. They may be
+  mod cars of another mod, ones sold at no dealer (`[dealer] for_sale = no`) too: a car pack and an event pack together.
+- **Languages**: `title.<code>` and `description.<code>` are the event's title and description in one language of the
+  menus: `JP`, `US`, `GB`, `FR`, `DE`, `IT`, `ES`, `PT`, `KR`, `CN` or `TW` (GT3 Revisited's `BR`, `GR` and `SP` also work), in
+  any case. The menus show the translation for the selected language when available. US and British English can fall
+  back to each other. A missing translation uses `title` or `description`. The Mods screen warns about unknown codes.
+  Save the file as UTF-8. GT3 Revisited reads the same keys.
+- **`level`** (`easy`, `normal`, `hard`, Rally events only): the ticket and the event's page show the game's own translated
+  difficulty label, as on the game's rally events, so the ticket's picture needs no text. In another hall it is left out
+  with a warning. Files of one event at several levels (`edge_e.ini`, `edge_n.ini`, `edge_h.ini`) share its title. The
+  Event creator edits `title` and `description` and keeps these keys when it saves.
+- **Race codes and progress**: an event's results in the save go by its race codes, made from the mod's and the file's
+  names (`rh_x_<mod>_<file>`, long names shortened with a hash). Adding or changing `level` changes them (a levelled
+  event's end in `_e`, `_n` or `_h`), as renaming the file does: the event starts afresh, and its old results stay in the
+  save unused. A file whose codes, or levelled title, come out the same as an earlier file's (`edge.ini` and `edge_e.ini`
+  both at `easy`; `cup.ini` and `cup_h.ini` at `hard`) is not loaded: the first keeps its codes, and the Mods screen gives
+  the other's reason.
 - **`[entry]`**: `license` (this game has no R license: R asks for the S license), `drivetrain`, `aspiration`, `cars`
   (`stock` is production cars, `race` race cars; this game has no rule for tuned cars) and `allowed`. This game's own
   limits, which the event's page checks as it checks the game's events: `tires` (`any`, `standard`, `sports` for standard
@@ -400,7 +448,7 @@ results and prize cars given are saved with the game, in a file beside the save 
 one of Gran Turismo mode's races fields it ("As in Sunday Cup") or tuned with the tune shops' parts that fit it, and each
 race's room for opponents (none, or at most five). An event's page has its title, description, banner and ticket (any PNG,
 cropped to fit), its hall, single races or a championship, its car rules (license, type, drivetrain, engine, tires (the course's by default), country,
-power, weight, length, model years and a list of the cars allowed), its prizes (by place, the champion's bonus, the points, a prize car and its color), its opponents and
+power, weight, length, model years and a list of the cars allowed), its prizes (by place, the champion's bonus, the points, a prize car, or up to four for the roulette, and their colors), its opponents and
 its races. A race's page has its course, a time limit or laps, the drivers' skill, its own opponents or the event's, how many race you (None: you race alone),
 the start, tire wear (on discs with a race that has it), the grid and your place on it. Every change is saved as it is
 made; **Put back** on a page undoes what was changed there. Gran Turismo mode lists the events once the creator is left.
@@ -415,16 +463,17 @@ only top-level folder. A ZIP of PCSX2's own `textures` folder works too: each `t
 `replacements/` becomes a mod named after the serial, as does a `<serial>/` holding `replacements/` inside the ZIP's
 only top-level folder. Only `replacements/` is unpacked; PCSX2's `dumps/` is left out. A pack's `replacements/` folder placed in a
 mod's folder (`mods/<name>/replacements/`) works too. Both PCSX2's current picture names and its older ones are
-recognized. The game lists the pack's pictures when it reads the mods folder (at start, on adding a pack, and on coming
-back to the game with the Mods page open) and reads each picture the first time its texture loads. A registered folder is
-listed in full once; its mod's folder then keeps the list, which later starts and the Mods page use straight away while
-the folder is listed again in the background, and pictures added to or removed from it are used once that is done. Besides the cars' and
+recognized. At startup the game lists pictures only for mods enabled for this disc. It lists a disabled mod's pictures
+when you enable it or open the Mods page to see the counts. The first visit can take longer with large packs.
+The game reads each picture the first time its texture loads. A registered folder's mod keeps a list of its pictures.
+When the pack is enabled, the game can use that list immediately while checking the folder for changes in the background. Besides the cars' and
 courses' textures, a pack's pictures replace the menus' pictures, the fonts' letters, the race display (its pictures,
 its text and the course map), the race's pause, pit, result and race monitor menus, and the pictures before the menus
 and on the loading page; these keep the disc picture's place and size on screen. Where two mods replace the same texture the upper one
 wins, whichever kind of picture each has; within one mod, a picture named the game's way wins over a PCSX2 one, and a
-PCSX2 picture that does not fit its texture gives way to the next one down. A menu, race display or font picture
-larger than 4096 pixels a side is shown scaled down to that size.
+PCSX2 picture that does not fit its texture gives way to the next one down. The same size limits apply to PCSX2
+pictures. If a picture replaces part of a texture, the whole texture at that scale must also fit for 3D use.
+Menu, race display and font pictures larger than 4096 pixels on either side are scaled down for display.
 
 `gt4tool pcsx2-pack` also turns a PCSX2 pack into a mod of pictures named the game's way. Give it the pack's folder in PCSX2's `textures` folder (named after the disc's serial, `SCUS-97328`), or that
 `textures` folder itself. Only the pack's `replacements/` is needed: PCSX2 names a picture after the console's video
@@ -458,6 +507,7 @@ model = rx8_03               ; optional: another car of the disc whose body and 
 engine_fits_donor = rx8_03   ; optional: another car of the disc whose NA/turbo/supercharger/intercooler upgrades
                              ;   the shop sells; the parts as sold stay the donor's
 fit_body = yes               ; that body stretched to the dimensions below (no: drawn as it is)
+driver_side = left           ; optional (own GLB): left | right, the driver's side (below); [model] driver wins
 [body]
 weight_kg = 1180             ; also front_weight_pct, length_mm, width_mm, height_mm, wheelbase_mm,
 front_track_mm = 1500        ;   rear_track_mm, ride_height_mm, cd, frontal_area_m2;
@@ -481,13 +531,16 @@ thumb = images/thumb.png     ; the car's icon (the car strips, Car database, sav
 file = models/my_coupe.glb   ; a body of its own (binary glTF, as GT3 Revisited's MODDING.md "Car models" says); also
                              ;   menu = (the dealers' and showrooms'), race =, day =, eve =, night = (a race's by the time
                              ;   of day), each falling back to the others; lower_mm = moves it down
-wheel = my_rim               ; optional: default rim, a disc wheel or enabled wheel pack label
+wheel = my_rim               ; optional: default rim, a disc wheel or enabled wheel pack label (also wheel_front, wheel_rear)
+tire = models/tire.png       ; optional: the tires' own picture (PNG; below), tire_blur = the turning one (also
+                             ;   tire_front, tire_rear, tire_blur_front, tire_blur_rear: one axle's own)
 exhaust = 0.4 0.3 -2.1, -0.4 0.3 -2.1  ; optional (own GLB): exhaust ends in glTF frame (x y z [dx dy dz], up to 16)
 wing = 0.0 1.1 -2.0 1.5      ; optional (own GLB): fitted GT Auto wing mount and width (m) in glTF frame
 ; Optional GLB variant: set extras.gt3r.layer on a scene root to "wing_body" for the complete
 ; body with stays but without the stock spoiler. It replaces the default body with a GT Auto
 ; wing fitted. Its optional moving poses use wing_speed_part_0 through wing_speed_part_3.
 ; Without that variant the default body and its poses are used in both cases.
+driver = left                ; optional (own GLB): left | right, the side its driver sits on (below)
 [material.paint]             ; a body of its own's materials whose names contain "paint": their lighting and reflection
 specular = 2                 ;   (below); also ambient, diffuse, emission, shininess, reflection_c0, reflection_c1
 reflection = 1
@@ -512,6 +565,15 @@ category. For a road car with a removable spoiler, put the original spoiler only
 stays from the boot surface to the `wing` mount in `wing_body`.
 The two roots can reuse unchanged meshes. GT4R does not identify a spoiler from mesh names.
 
+A body of the mod's own whose driver sits on the other side from the body car's says so with `[model] driver = left`
+or `right` (or `[car] driver_side`, GT3 Revisited's key, read the same way; when a file gives both, `[model] driver`
+counts). In races the driver figure then sits in the other seat, holding a steering wheel and pedals moved across with
+it. A gear lever on the center console stays there, one beside the seat moves beside the new seat, and the driver
+changes gear with the hand on the lever's side. A co-driver changes seats too. The in-car view stays where the body car
+has it (on the car's centerline), and VR's *Match the car* seat follows the driver. A centered seat (single-seaters, the
+handlebar cockpits) has no side and stays. Without a body of the mod's own the key changes nothing and the log says
+so: the body car's interior is drawn, with its own seat. If the body fails to load, the body car's body and seat are drawn.
+
 Use `[raw.SUSPENSION.all]` and `[raw.LSD.all]` for settings that must carry over to shop upgrades.
 Without `.all` the values apply only to stock parts. Set the default and ensure it lies within the
 minimum and maximum of each part, as the game clamps settings when equipping it. Leave the differential
@@ -529,6 +591,52 @@ A mod car can choose its default rim with `[model] wheel = <label>`: a wheel fro
 The menus and races use it when no other wheel is fitted; a wheel selected in GT Auto or for a race entry takes
 precedence. Without this setting the body car's wheels are kept. The wheel pack must also be installed and enabled.
 A missing rim falls back to the body car's wheels, with a warning in the log.
+
+`wheel` puts one rim on all four wheels. A car whose axles wear different rims (a narrow front rim and a wide rear one)
+gives each axle its own, `[model] wheel_front = <label>` and `wheel_rear = <label>`. Either one takes the place of
+`wheel` on its axle only; an axle with neither keeps the body car's rim. Each rim is sized to its own axle's tires
+(`[tires] front` and `rear`), turns with its own spinning picture or turning rim, and keeps its own showroom wheel up
+close. A wheel bought in GT Auto or chosen for a race entry goes on all four wheels, as on any car. A rear rim that is
+not installed leaves the rear on the body car's rims (the log says so). At the farthest level of detail, where the body
+car's model draws its own wheels, all four show the front rim's face.
+
+A mod car can paint its tires with a picture of its own, `[model] tire = <png>` (grooved treads, lettered sidewalls,
+rally tires), and `tire_blur = <png>` for the tires turning fast (without it, the still picture turns). The body car's
+tire shape, size, shine and lighting stay; only the picture changes, in the menus, in races at every level of detail and
+on the showroom wheels. The picture is laid out as GT3 Revisited's (its MODDING.md, "The tires' picture"), so one picture
+serves a car in both games, whatever its body car:
+
+- **Down the picture**, across the tire: the top half is the tread, from its inner edge (the top row) to its outer edge
+  (the middle row); the next eighth is the shoulder; the bottom three eighths are the sidewall, down to the rim (the
+  bottom row). The inner side shows the same rows as the outer.
+- **Across the picture**, round the tire: as many times round as the body car's own picture goes (twice for most of the
+  disc's cars, once for others, the Formula GT among them).
+- No mipmaps, as the disc's tires (128 x 64 in races, 256 x 128 in the menus): a picture much larger than that shimmers.
+  At most 2048 x 2048, PNG only. If the still picture fails to load, the car keeps the body car's tires. If only the
+  turning picture fails, the still picture turns. The log names the file.
+
+Each axle can wear a picture of its own, so the front and rear tires can have different treads (slicks on one axle, a
+rain pattern on the other): `[model] tire_front = <png>` and `tire_rear = <png>`, with `tire_blur_front` and
+`tire_blur_rear` for their turning pictures. `tire` still covers both axles, and `tire_front` or `tire_rear` takes its
+place on that axle only, so a car can give `tire` and one of the two. On each axle:
+
+- The still picture is the axle's own; if that is left out or fails to load, `tire`'s; else the body car's.
+- The turning picture is the axle's own turning one (`tire_blur_front` or `tire_blur_rear`); else, on an axle that wears
+  `tire`'s picture, `tire_blur`; else the axle's still picture turns. A turning picture without a still one changes
+  nothing.
+
+Each picture follows the layout above and is read once, however many axles wear it. The game keeps about 64 MiB of
+decoded tire pictures (two cars' still and turning pictures at 2048 x 2048); a car with more large pictures than that
+reads the others again when it is next built.
+
+After editing or replacing a tire picture, reopen **Settings → Mods** to scan the files again. The next time you
+view or race the car it uses the new pictures. All its tire pictures go with the car when another player downloads it
+in Online battle. Each PNG must be at most 4 MiB for sharing. Players who already have the car keep their local copy.
+Players on older builds see a substitute car if a download includes a picture named only by a per-axle key.
+A car whose `tire`, `tire_blur`, `tire_front`, `tire_rear`, `tire_blur_front` or `tire_blur_rear` file is missing, not a `.png` file, not a PNG picture of at most 2048 x 2048, or named
+twice in different capitals (`Tire.png` and `tire.png`, also with a dealer picture or body) still drives with the
+fallback above on your own copy, but it is not shared: the lobby says why, and the other players see a substitute car.
+Fix the file and reopen **Settings → Mods** to share it again.
 
 Custom `.glb` bodies plug into GT4's race LOD system (mid-distance LOD 1, far and rear-view mirror LOD 2, and the
 `Car detail` frame-rate budget): author your own levels under `LOD 0`, `LOD 1`, and `LOD 2` nodes in the `.glb`
@@ -564,6 +672,10 @@ reflection of 0.5; glass with ambient 1, diffuse 1, no highlight and a reflectio
 reflection of 0.3; lamps with emission 1 (a brake lamp's while braking); everything else ambient 1, diffuse 1 and no
 reflection. These differ from GT3 Revisited's defaults, which are Gran Turismo 3's cars' (no highlight, a full
 reflection). glTF colors are linear, as a 3D program exports them: they show as the program shows them.
+
+For a `.glb` body with `extras.gt3r.lighting` on a material, `emission` sets its steady light and
+`lampEmission` adds light as the brake comes on. This also works on additive materials and moving
+body parts with both Original and Full lighting.
 
 `[lamps]` is the same section as GT3 Revisited's (its MODDING.md "Lamps"): `head =` (every lamp lit with the lights on,
 markers and a racing car's rear light too), `tail =` (the rear lamps lit with the lights on) and `brake =` (lit while
@@ -609,7 +721,10 @@ logo = images/voltra_logo.png       ; the dealer page's logo, 378 x 135 (also it
 ```
 
 A maker the game has already is not a new one: its cars name it in `[car] maker`. The dealer page's moving picture at its top
-is left empty. A file with `type = electric` is not loaded: the game has no drive without an engine (its motors,
+is left empty unless the mod has one, `files/piece/tuner_screen/<key>.strb`, in the disc's format. Spec II's dealer page
+fades between still pictures instead: `files/piece/tuner_screen/img/<key>_0.img`, `<key>_1.img` and so on without a gap,
+each a 960 x 450 picture in the format of Spec II's own; one alone stays on the page. They are counted when Gran Turismo
+mode starts and again when a mod is installed or switched on or off. A mod may have both. A file with `type = electric` is not loaded: the game has no drive without an engine (its motors,
 the Priuses', the Insight's and the DN-X's, each work beside one; a car made from one of them keeps it), and a drive of
 ours would behave as no car of the game does; one gear and a curve of your own come closest.
 
@@ -739,11 +854,14 @@ Gran Turismo 4: Prologue has no such race. Leaving the lobby goes back to where 
    rules allow; Left and Right step through them. Then its color, its tires, *Car setup* (its settings, for online races
    only: your garage car is not changed), the transmission and the aids. Tires and settings are kept for each car. A car the
    rules do not allow is marked with the reason, and you cannot ready up with it. On a dirt or snow course every car races on
-   dirt or snow tires.
+   dirt or snow tires. On [Spec II](#gran-turismo-4-spec-ii), *Driving assists* lets you adjust the two ASM
+   settings separately and choose how each assist follows your save.
 6. Each guest readies up; the host's *Start race* begins once everyone is ready and every car races on every copy (a car
    another copy's disc builds differently is named). *Remove a player* is the host's. When a player races a mod car you do not
    have, the game asks before it downloads it; say no and another car stands in for it. A livery you do not have is asked
    about too (Settings' *Other players' liveries*); say no and the car shows the livery's paint.
+   When mods are allowed, one more prompt lists any missing mod rims and their total size. You can
+   skip them. Older versions may show only the first rim or use the car's original wheels.
 7. The race goes on for nobody's pause: Start opens the pause window over it, and Select there a list with the view, the
    gearbox and *Retire*. The names stand over the cars, the map has the players' letters, the list at the right the order. A
    player whose connection goes leaves the race; the others race on.
@@ -776,6 +894,10 @@ drive = 0                ; 0 any; 1 .. one drivetrain alone
 aspiration = 0           ; 0 any; 1 .. one aspiration alone
 allowed_tires = 8191     ; the tire kinds allowed, bit k for kind k (8191: all thirteen)
 car = ...                ; your car, its paint, gearbox (at | mt), asm, tcs
+; Spec II only. Omit a key to follow the save. Each accepts car (use Car setup), 0 (off) or 1 (level 1).
+; spec_ii_asm_oversteer = car
+; spec_ii_asm_understeer = car
+; spec_ii_tcs = car
 car_page_filter = allowed ; allowed | all: the cars the car page lists
 liveries = ask           ; show (download) | ask | off: other players' liveries
 
@@ -1069,7 +1191,8 @@ GT4R_DATA_DIR=<a scratch folder> GT4R_RACE="course=nurburgring,car=ford_gt_05,ca
   as `doGame`); the race sequence's pages (quick-event, quick-arcade, ...) run before and after it. A custom race is
   Arcade's single race on its row `sample_entry_6` with the entry table set as `doGame` leaves it (the cars chosen, each
   through `ShiftCarCode`) and the grid's places ours (`RaceStart::grid_slots`); *Fill the grid like Arcade* runs
-  `set_enemy_cars` at the level chosen; the course's field is `MCourseData.GetMaxCarNum`. Ours (judged): the open
+  `set_enemy_cars` at the level chosen (a mod's course is given an entry in the script's `CourseData` first, its road's
+  length: a rolling start's draw reads it, `menu::draw_arcade_opponents`); the course's field is `MCourseData.GetMaxCarNum`. Ours (judged): the open
   car's two-car field is applied for model type 2 only (Arcade's open-top option page is not asked), and the tire is the
   setting page's default. Prologue's: its arcade's lists (the configuration script's `ArcadeCourseList`, `ArcadeCarList`) and
   its `setupRace` (the dirt race and the car's dirt version on a dirt course, else the car's own race; `_h` / `_p` after it at

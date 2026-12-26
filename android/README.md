@@ -20,12 +20,18 @@ The APK is written to `app/build/outputs/apk/debug/`. Install it with
 replaces it or its saves. Its disc image is chosen once, as a new install's is. From a git worktree (no
 `local.properties`), set `ANDROID_HOME` (macOS: `~/Library/Android/sdk`) first.
 
-`fetch-sdl.sh` checks out SDL3, at the release the shared engine pins, into
-`android/third_party/SDL`. That one checkout supplies both SDL's Java glue (`org.libsdl.app`)
-and the native library, so the two always match. It then applies the shared engine's one change to SDL
-(`engine/gt3r/android/sdl-pipeline-cache.patch`): the Vulkan device keeps the pipelines it builds in
-`vulkan_pipelines.cache` in the user data folder, so later starts skip building them again. The top-level `CMakeLists.txt` builds the game
-as `libmain.so`, which SDL's activity loads.
+`fetch-sdl.sh` checks out the SDL3 release the shared engine pins into `android/third_party/SDL`.
+That checkout supplies both SDL's Java glue (`org.libsdl.app`) and the native library. The
+top-level `CMakeLists.txt` builds the game as `libmain.so`, which SDL's activity loads.
+
+Run the script again after updating, even if SDL is already checked out. For both phones and
+Quest (`--xr`), the script patches SDL's Vulkan barriers to synchronize texture writes with
+reads by compute shaders. On phones and tablets it also enables the Vulkan pipeline cache
+(`vulkan_pipelines.cache` in the user data folder) to speed up later starts.
+
+Gradle uses a custom checkout (`-PSDL_DIR` or `-PSDL_XR_DIR`) as supplied. If its Vulkan sampler
+barriers cover only vertex and fragment shaders, apply
+`engine/gt3r/cmake/patches/sdl-vulkan-compute-sampling.patch` to that checkout before building.
 
 What the app is made of:
 
@@ -33,8 +39,9 @@ What the app is made of:
 - The shared engine's activity code (`engine/gt3r/android/app/src/main/java`, compiled from the
   submodule as it is): SDL's activity, read access to the chosen disc image kept across launches,
   the save folder through the Storage Access Framework, the user data folder in the Files app
-  (a documents provider), the display's cutout and corners. `GT4Activity` is the app's own
-  activity on top of it. The engine's Java reads its resources through `org.gt3revisited.gt3r.R`,
+  (a documents provider), the display's cutout and corners. The shared `GT3Activity` opens the disc picker
+  and holds its answer until the game reads it, even if Android restarted the game while Files
+  was open. The engine's Java reads its resources through `org.gt3revisited.gt3r.R`,
   so that is the Gradle `namespace`; the app's own identity is its application id,
   `org.gt4revisited.gt4r`, its name "GT4 Revisited" and its icon (`packaging/make_icon.py`). A
   debug build is a second app beside it: `org.gt4revisited.gt4r.debug`, "GT4R Debug" in the
@@ -66,6 +73,14 @@ so the CPU's clocks are raised when frames run late and lowered when they have t
 `gt4r.log` says which: "Performance hint: … ms of the game thread's work a frame", or "not offered
 by this system".
 
+**Settings › Display › Thermal control** defaults to **Automatic** (`[video] thermal = auto`).
+The game uses Android's thermal status on Android 11 and later and its forecast on Android 12 and
+later when available. It can also use the frame times of races and replays. It leaves the starting
+refresh rate to Android. On a phone with several modes it can request a lower refresh rate and
+paces frames against the rate the screen actually uses. A 60 Hz screen with no other modes keeps
+its usual pace. Choose **Off** to disable this feature. Both the performance benchmark in Settings
+and `--benchmark` run without thermal control.
+
 The user data folder (settings, saves, mods, screenshots, `gt4r.log`) is the app's own storage;
 the Files app shows it as "GT4 Revisited".
 
@@ -86,6 +101,13 @@ adb shell am start -n org.gt4revisited.gt4r.debug/org.gt4revisited.gt4r.GT4Activ
 A fresh install has no `files/` folder: make it first, as above. `adb logcat -s SDL GT4R` shows
 the log (the same lines as `gt4r.log`); `adb exec-out screencap -p > shot.png` takes a picture.
 Remove `files/args.txt` afterwards.
+
+To check disc selection, open the picker, cancel, then open it again and choose an image.
+Check that the game opens it and remembers it on the next launch. To check a restart during
+selection, leave Files in front and run `adb shell am kill org.gt4revisited.gt4r.debug`.
+Check that `adb shell pidof org.gt4revisited.gt4r.debug` shows no process, then choose an image
+in Files. The new game's log should show `Disc picker returned an image` once. A file containing
+only text with an `.iso` extension should show a disc error and let you choose again.
 
 ## Release signing
 

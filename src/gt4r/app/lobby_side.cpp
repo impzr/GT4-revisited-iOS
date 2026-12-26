@@ -110,7 +110,7 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
     if (!app.gpu() || !app.vfs() || !db || label.empty() || dst.w < 8 || dst.h < 8) return false;
     if (!s_) s_ = std::make_unique<State>();
     State& s = *s_;
-    const std::string key = label + "#" + std::to_string(paint) + "#" + car.wheel;
+    const std::string key = label + "#" + std::to_string(paint) + "#" + car.wheel + "#" + std::to_string(app.mods_generation());
     if (key != s.want) {
         s.want = key, s.rest = 0;
         if (label != s.label) s.visual.reset(), s.shown.clear(); // a new car: nothing until it is ready
@@ -157,13 +157,16 @@ bool TurningCar::draw(App& app, const SDL_FRect& dst, const gt3r::PickerCar& car
             std::optional<race::ModCarBody> b = race::mod_car_body(*db, label, true, 0, cp.index);
             race::colour_mod_body(b, cp);
             if (b) o.mod_body = std::make_shared<const race::ModCarBody>(std::move(*b));
-            const std::string wheel = race::mod_car_wheel(*db, label, car.wheel);
-            s.loading = std::async(std::launch::async, [gpu = app.gpu(), vfs = app.vfs(), path = "car/menu/" + e->model, spec = s.next_spec, o, label, wheel]() mutable {
+            const race::AxleWheels wheels = race::mod_car_wheels(*db, label, car.wheel);
+            s.loading = std::async(std::launch::async, [gpu = app.gpu(), vfs = app.vfs(), path = "car/menu/" + e->model, spec = s.next_spec, o, label, wheels]() mutable {
                 const std::optional<Bytes> file = vfs->read(path);
                 if (!file || !car::CarFile::is_car(*file)) throw FormatError("no showroom model " + path);
                 const std::optional<Bytes> pat = vfs->read(path + ".pat");
-                const std::optional<Bytes> rim = wheel.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheel);
+                const std::optional<Bytes> rim = wheels.front.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheels.front);
                 if (rim) o.wheel = *rim; // (a view of the file, which lasts until the model is made)
+                const std::optional<Bytes> rear = !wheels.own_rear() || wheels.rear.empty() ? std::nullopt : vfs->read("wheel/menu/" + wheels.rear);
+                o.own_rear_wheel = wheels.own_rear();
+                if (rear) o.wheel_rear = *rear;
                 return race::CarVisual::make_unuploaded(*gpu, *file, pat ? ByteSpan(*pat) : ByteSpan{}, spec, o, label);
             });
         } catch (const std::exception& e) {

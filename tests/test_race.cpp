@@ -5,6 +5,8 @@
 
 #include "gt4r/formats/course/course_file.h"
 #include "gt4r/formats/course/runway.h"
+#include "gt4r/race/car_pose.h"
+#include "gt4r/race/car_visual.h"
 #include "gt4r/race/rail_simulation.h"
 
 #include <algorithm>
@@ -567,6 +569,76 @@ TEST(car_pose) {
     CHECK(race::wheel_turning(w, 1.0f / 60));
 }
 
+// The wheel blur's camera term: each car keeps its own wheels' places on the main view's screen (cars of one model share a
+// CarVisual), and a wheel not seen the frame before has none.
+TEST(wheel_blur_hub_tracks) {
+    const gt3r::render::Mat4 screen; // (identity: the place is the screen's)
+    // Twins: two cars of one model, 0.6 apart on screen, each moving 0.01 a frame, drawn one after the other each frame.
+    race::HubTrack a, b;
+    for (int frame = 0; frame < 5; ++frame) {
+        const float ma = race::hub_moved(a, 0, frame, screen, {-0.3f + 0.01f * float(frame), 0, 0});
+        const float mb = race::hub_moved(b, 0, frame, screen, {0.3f + 0.01f * float(frame), 0, 0});
+        if (frame == 0) CHECK(ma == 0 && mb == 0); // (first seen)
+        else CHECK(std::fabs(ma - 0.01f) < 1e-5f && std::fabs(mb - 0.01f) < 1e-5f);
+    }
+    // One record between them (what a record per CarVisual did): each reads the other's place, 0.6 off.
+    race::HubTrack shared;
+    race::hub_moved(shared, 0, 0, screen, {-0.3f, 0, 0});
+    race::hub_moved(shared, 0, 0, screen, {0.3f, 0, 0});
+    CHECK(race::hub_moved(shared, 0, 1, screen, {-0.29f, 0, 0}) > 0.5f);
+    // A frame without the wheel (the car hidden, out of view, another kind of view): no term the first frame back, then
+    // the movement again. Each wheel on its own.
+    CHECK(race::hub_moved(a, 0, 7, screen, {0.5f, 0.5f, 0}) == 0);
+    CHECK(std::fabs(race::hub_moved(a, 0, 8, screen, {0.5f, 0.52f, 0}) - 0.02f) < 1e-5f);
+    CHECK(race::hub_moved(a, 1, 8, screen, {0.1f, 0, 0}) == 0);
+}
+
+namespace {
+
+// A flat disc in the wheel's frame (the axle along +x), `rings` x `segments` vertices, its picture mapped round (0.5, 0.5)
+// (`way` -1: mirrored), or into a quarter of the picture (an atlas).
+gt3r::scene::Mesh rim_disc_mesh(int rings, int segments, float way, bool atlas) {
+    gt3r::scene::Mesh m;
+    for (int r = 0; r <= rings; ++r)
+        for (int k = 0; k < segments; ++k) {
+            const float a = 6.2831853f * float(k) / float(segments), rr = float(r) / float(rings);
+            gt3r::scene::Vertex v;
+            v.pos[0] = 0.1f, v.pos[1] = rr * std::cos(a), v.pos[2] = rr * std::sin(a);
+            const float u = 0.5f + 0.5f * rr * std::cos(way * a), t = 0.5f + 0.5f * rr * std::sin(way * a);
+            v.uv[0] = atlas ? 0.5f * u : u, v.uv[1] = atlas ? 0.5f * t : t;
+            m.vertices.push_back(v);
+        }
+    for (int r = 0; r < rings; ++r)
+        for (int k = 0; k < segments; ++k) {
+            const u32 i0 = u32(r * segments + k), i1 = u32(r * segments + (k + 1) % segments);
+            const u32 j0 = i0 + u32(segments), j1 = i1 + u32(segments);
+            for (const u32 i : {i0, i1, j1, i0, j1, j0}) m.indices.push_back(i);
+        }
+    gt3r::scene::Primitive p;
+    p.index_count = u32(m.indices.size()), p.texture = 0;
+    m.primitives.push_back(p);
+    return m;
+}
+
+} // namespace
+
+// A fitted rim's face for the smear: a shape of revolution with its picture turning with it about the picture's middle,
+// either way round; not an atlas, a shape that is not one of revolution, or an added pass. Many vertices take little time.
+TEST(fitted_rim_face_picture) {
+    const auto face = [](const gt3r::scene::Mesh& m) { return race::rim_face_picture(m, m.primitives[0]); };
+    CHECK(face(rim_disc_mesh(4, 32, 1, false)));
+    CHECK(face(rim_disc_mesh(4, 32, -1, false)));
+    CHECK(!face(rim_disc_mesh(4, 32, 1, true)));
+    gt3r::scene::Mesh tilted = rim_disc_mesh(4, 32, 1, false);
+    for (gt3r::scene::Vertex& v : tilted.vertices) v.pos[0] += 0.3f * v.pos[1]; // (its picture still round, its plane not square to the axle)
+    CHECK(!face(tilted));
+    gt3r::scene::Mesh added = rim_disc_mesh(4, 32, 1, false);
+    added.primitives[0].flags = gt3r::scene::kAdditive;
+    CHECK(!face(added));
+    // 40,000 vertices (a dense rim): each vertex's matches from its cells of the tolerance.
+    CHECK(face(rim_disc_mesh(99, 400, 1, false)));
+}
+
 // The options' view_type and the views (0x388D40, 0x388D80): the race's first view from it, and the player's last view written
 // back into it; ours as the game's nearest view.
 TEST(drive_camera_view_type) {
@@ -706,6 +778,31 @@ TEST(race_open_body) {
     CHECK(!race::open_body(1, 3, false, false) && !race::open_body(1, 6, false, false));
     CHECK(!race::open_body(1, 2, true, false) && !race::open_body(1, 2, false, true));
     CHECK(!race::open_body(0, 1, false, false) && !race::open_body(0, 2, false, false));
+}
+
+TEST(race_car_icon_size_and_angle) {
+    // The Impreza Rally Car Prototype has a physical height and a blank catalog height. CHASSIS +0x0E is grip.
+    Bytes chassis(0x25), body(0x1D);
+    put16(chassis, 0, 4405), put16(chassis, 2, 1435), put16(chassis, 0x0E, 1020);
+    put16(body, 6, 1770);
+    const auto car = race::CarIconSize::read(chassis, body);
+    CHECK(std::fabs(car.length - 4.405f) < 1e-5f && std::fabs(car.height - 1.435f) < 1e-5f && std::fabs(car.width - 1.770f) < 1e-5f);
+    CHECK(car.yaw_degrees() == 158);
+
+    // The Ram turns further toward the camera. Only its fitted width matters, even with a different catalog width.
+    put16(chassis, 0, 5784), put16(chassis, 8, 4000), put16(body, 6, 2029), put16(body, 8, 1600);
+    CHECK(std::fabs(race::CarIconSize::read(chassis, body).yaw_degrees() - 162.978f) < 0.001f);
+    put16(body, 6, 1600);
+    CHECK(race::CarIconSize::read(chassis, body).yaw_degrees() == 158);
+
+    // A short car fits at any angle. A missing body row still leaves the chassis dimensions intact.
+    put16(chassis, 0, 3200);
+    const auto small = race::CarIconSize::read(chassis, {});
+    CHECK(std::fabs(small.length - 3.2f) < 1e-5f && small.height == car.height && small.width > 0 && small.yaw_degrees() == 158);
+
+    // A missing measurement falls back independently, even with a partial row.
+    const auto partial = race::CarIconSize::read(ByteSpan(chassis).first(2), body);
+    CHECK(partial.length == small.length && partial.height == race::CarIconSize{}.height && std::fabs(partial.width - 1.6f) < 1e-5f);
 }
 
 TEST(car_spec_disc) {

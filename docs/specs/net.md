@@ -414,6 +414,18 @@ home screen after. `gt4r --host` and `gt4r --join <code>` take that way at launc
 first page (the engine's `LaunchSession`): Create session, or Host (IP) when no relay server is set, with the code printed
 on standard output and in the log (`Session code: ABCD-EFGH`) once the relay gives it; or Join with a code.
 
+On [Spec II](../formats/spec_ii.md), the shortcut runs `BootProject::endBoot` after loading the game so the disc's
+script applies the settings in `entrance_addr`. Each race takes the local player's view list, chase camera, gauges and
+transmission volume from the lobby's game. These settings stay on that machine. The host sets the lap count.
+
+Spec II's GT Mode reads the three driving assists separately. Online can skip GT Mode altogether, so
+`menu::spec_ii_assists` reads `o`, `u` and `t` from the same option. Explicit lobby choices take precedence.
+When the save leaves a channel at its car's level, the earlier online ASM and TCS switches can still turn it off.
+`CarBuilder::put_on_assists` applies the result to the player's race copy after tires and tuning, before the digest.
+The existing car record carries the levels and switches to every peer. The sheet, garage and CPU cars keep their own settings.
+On Spec II the stock settings rule excludes exactly the five TCS and ASM bytes. The fitted parts' limits still apply,
+and a change to any other setting still fails the rule.
+
 The lobby is the shared engine's (`engine/gt3r/src/app/online_lobby.*`: the start page, the grid, RACE RULES, YOUR CAR,
 SESSION, the pages of rows and lists), with its car, course and CPU car pages (`app/lobby_pickers.*`, `app/opponent_grid.*`) and
 this game's side on our lobby records (`net/lobby.*`): each player's record is one block (at most 1 KB) in
@@ -503,14 +515,36 @@ as sent (on every machine alike).
 
 `net/mod_car_package.*`, `app/online_mod_cars.cpp`. A mod car (docs/formats/database.md "Mod cars") travels as any car,
 with its package's SHA-256, size and donor after the rest of the record (`u8 'P'`, the hash, u32 the size, the donor; a
-record without them ends before). The package is the car's file, the pictures and bodies (`.glb`) it names, in the shared engine's
-package layout, offered to the session; a machine that lacks the car and has its donor asks the owner for it (the shared
+record without them ends before). The package uses the shared engine's `GT3PKG1` layout. GT4's reader allows up to 16
+files, counting each path once across the car file, three dealer pictures, six tire pictures (`[model] tire`,
+`tire_blur`, `tire_front`, `tire_rear`, `tire_blur_front`, `tire_blur_rear`), and six body files (`file`, `menu`, `race`, `day`, `eve`, `night`). The limits are 32 MiB total, 64 KiB for the definition,
+4 MiB per PNG and 16 MiB per GLB. Two files the car file names may not differ only in case (a package holds each path
+once, ignoring case): such a car is not shared, and a package naming them is refused. A tire picture that is not read
+leaves the car unshared too (its own copy falls back as docs/PLAYING.md says). Older builds reject packages with more
+than 12 files. Even in a smaller package, they reject a picture named only by a per-axle key because they cannot match
+it to the car definition. In either case the player sees a substitute car. A mod rescan discards cached packages and
+tire pictures, including failed reads.
+A machine that lacks the car and has its donor asks the owner for it (the shared
 session's package transfer, through the host: nothing is added to its protocol). The package is checked (one car file of
 the label named, its donor a car of this disc, values a car can have, its other files exactly the PNG pictures, at
 most 2048 a side, and bodies it names, each body one the glTF loader reads whole with pictures of at most 2048 a side),
 installed as `mods/dl-<the hash's first 12 digits>/` with the pictures (the bodies' too) encoded again by our encoder,
 and the database reloaded. The game then compares the installed car with the owner's car. The lobby shows download
 progress or the reason a download failed. Players who skip the download see the stock donor car.
+
+### Mod wheels
+
+The lobby uses the engine's optional `CarExtra` message. Neither the lobby record nor the protocol
+version changes. A fitted wheel takes precedence over both default rims. Otherwise each distinct
+mod rim is offered, front first. The version 1 offer carries one label, hash and size. An optional
+`W` and a second offer follow. Older readers stop after the first or ignore the message. A host
+that knows `CarExtra` can relay it without decoding it. At the next incompatible protocol change,
+move the offers into the car record as a counted list alongside GT3.
+
+With mods allowed, the lobby asks once for the missing rims and shows the combined size. Each
+package is checked and installed separately. Only glTF models, PNGs and references to disc rims
+can travel. MDLS models stay local. The car definition or fitted WHEEL part still selects each
+rim. Garage equipment must still pass the normal part checks.
 
 ### Liveries
 
@@ -652,4 +686,6 @@ through a local relay server; `GT4R_NET_LOOPBACK=1` keeps them on this machine (
 
 Tests: `updates_*`, `net_lobby_*`, `disc_net_cars` (every car of the disc through the wire and the digest), `disc_net_online_lobby_tire_rule` (the tire rule and the kinds a car can have), `disc_net_online_lobby_garage_car` (two lobbies in
 one process: a garage car of a saved game, readiness, the host's start, the same race on both), `disc_hub_online_battle` (the
-home screen's Online battle and the arcade's icon both ask for the lobby; back from it, Arcade's own pages).
+home screen shortcut and Arcade's Multi-LAN Race open the same lobby, with Arcade's pages restored on the latter path),
+`disc_hub_online_spec_ii_settings` (the home screen shortcut applies Spec II's saved settings),
+`disc_net_online_lobby_spec_ii_assists` (independent driving assists on both kinds of car, wire format and stock settings).

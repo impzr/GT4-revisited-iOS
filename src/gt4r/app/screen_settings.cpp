@@ -261,7 +261,10 @@ private:
         case kControls: return controls(app);
         case kViews: return views(app);
         case kDisc: return disc(app);
-        default: return mod_.empty() ? mods(app) : mod(app);
+        default:
+            // Both the list and a mod's details show counts, including for disabled mods after a rescan.
+            if (app.vfs()) app.vfs()->list_textures();
+            return mod_.empty() ? mods(app) : mod(app);
         }
     }
 
@@ -298,12 +301,16 @@ private:
         }
         rows_.choice("VSync", {"Lowest input delay", "No tearing"}, v.vsync, [set](size_t i) { set([&](auto& n) { n.vsync = i == 1; }); });
         {
-            const double hz = app.refresh_rate(), rate = settings::limited_rate(hz, true);
+            const double hz = app.frame_rate_setting_hz(), rate = settings::limited_rate(hz, true);
             const std::string all = hz > 0 ? "Match display (" + std::to_string(int(std::lround(hz))) + " fps)" : "Match display";
             const std::string less = rate > 0 ? std::to_string(int(std::lround(rate))) + " fps" : hz > 0 ? all : "60 fps";
             PageRow& r = rows_.choice("Frame rate", {all, less}, v.limit_60fps, [set](size_t i) { set([&](auto& n) { n.limit_60fps = i == 1; }); });
             if (hz > 0 && rate <= 0) r.enabled = false, r.value = all;
         }
+#if defined(SDL_PLATFORM_ANDROID) && !GT3R_XR
+        // ([video] thermal: the frame rate stepped down as the device warms and back up as it cools; app/app_thermal.cpp)
+        rows_.choice("Thermal control", {"Automatic", "Off"}, !v.thermal, [set](size_t i) { set([&](auto& n) { n.thermal = i == 0; }); });
+#endif
         rows_.choice("Frame rate counter", {"Hidden", "Shown"}, v.show_fps, [set](size_t i) { set([&](auto& n) { n.show_fps = i == 1; }); });
         rows_.slider("Gamma", v.gamma, gt3r::render::kGammaMin, gt3r::render::kGammaMax, gt3r::render::kGammaStep,
                      [](float g) {
@@ -363,7 +370,8 @@ private:
         const std::vector<settings::Resolution> sizes = settings::resolutions(automatic, v.dynamic_resolution ? std::max(automatic, gt3r::platform::dynamic_ceiling(pw, ph)) : automatic,
                                                                               gt3r::platform::supersample_limit(float(pw), float(ph)));
         names.clear();
-        for (const settings::Resolution& r : sizes) names.push_back(r.name);
+        const auto [picture_w, picture_h] = settings::race_picture_pixels(v.aspect, pw, ph); // (a split screen's views share it)
+        for (const settings::Resolution& r : sizes) names.push_back(settings::resolution_name(r, picture_w, picture_h)); // (its pixels beside the percent)
         rows_.choice("3D resolution", names, settings::resolution_index(sizes, v.render_scale), [set, sizes](size_t i) { set([&](auto& n) { n.render_scale = sizes[i].scale; }); }).enabled = app.gpu() != nullptr;
         std::string lowered = "Lowered when the GPU is too slow";
         if (const auto* d = app.dynamic_scale()) lowered += " (now " + settings::percent(d->scale()) + ")";

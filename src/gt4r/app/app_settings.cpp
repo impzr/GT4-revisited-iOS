@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace gt4r {
 
@@ -154,7 +155,9 @@ void App::set_video(const settings::Video& v) {
     save_config();
     if (v.fullscreen != was.fullscreen && !scripted_ && !gt3r::platform::is_mobile() && fullscreen() != v.fullscreen) SDL_SetWindowFullscreen(window_, v.fullscreen);
     if (v.vsync != was.vsync && !run_.windowless) SDL_SetRenderVSync(renderer_, v.vsync ? 1 : 0);
-    if (v.limit_60fps != was.limit_60fps) apply_frame_limit();
+    const bool restart = v.limit_60fps != was.limit_60fps || v.thermal != was.thermal;
+    if (restart) thermal_start();
+    if (restart || v.vsync != was.vsync) apply_frame_limit();
     if (v.msaa != was.msaa) apply_msaa(msaa());
     if (gpu_ && v.anisotropy != was.anisotropy) gpu_->set_anisotropy(v.anisotropy);
     if (gpu_ && v.texture_compression != was.texture_compression) gpu_->set_texture_compression(v.texture_compression);
@@ -192,8 +195,11 @@ void App::apply_frame_limit() {
     if (xr_) return; // (a headset paces the frames: a rate under its refresh would make it miss frames)
 #endif
     if (unpaced_) return; // (a video export's frames: set_unpaced puts the limit back after)
-    detail_.reset(float(refresh_rate()));
-    const double rate = settings::limited_rate(refresh_rate(), video_.limit_60fps);
+    const double hz = refresh_rate();
+    const double rate = thermal_on_ ? thermal_apply(float(hz)) : settings::limited_rate(hz, video_.limit_60fps && !device_testing());
+    // A refresh change can leave SDL's limit unchanged. Keep the learned detail and scale, and update both targets.
+    detail_.set_refresh(float(hz), float(rate));
+    if (dynamic_on_) dynamic_.set_refresh(float(hz), float(rate));
     if (rate == frame_limit_) return;
     frame_limit_ = rate;
     if (rate > 0) SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, std::to_string(rate).c_str());
@@ -246,7 +252,9 @@ void App::reset_dynamic_scale() {
     if (!video_.dynamic_resolution || (scripted_ && !SDL_getenv("GT4R_DYNAMIC"))) return;
     dynamic_on_ = true;
     const float top = video_.render_scale ? scale : std::max(scale, gt3r::platform::dynamic_ceiling(pw, ph));
-    dynamic_.reset(top, float(refresh_rate()), scale, lowest);
+    const float hz = float(refresh_rate());
+    dynamic_.reset(top, hz, scale, lowest);
+    if (frame_limit_ > 0) dynamic_.set_refresh(hz, float(frame_limit_));
     gpu_->set_render_scale(dynamic_.scale());
     gpu_->set_render_ceiling(top); // (the targets sized once)
 }
@@ -354,8 +362,16 @@ void App::draw_fps(bool own_page) {
 
 // --- the mouse ---
 
-// The cursor goes 2 s after the mouse was last used, and comes back with it.
+// The cursor goes 2 s after the mouse was last used, and comes back with it. Mouse steering (ours, as GT3 Revisited's), a
+// player driving last frame: the arrow shows where the mouse steers and cannot leave the window (a pause lets it go).
 void App::idle_cursor(Uint64 now) {
+    const bool steering = std::exchange(driving_, false) && !scripted_ && !gt3r::platform::is_mobile() && input_ && input_->any_mouse_steering();
+    if (steering != mouse_grabbed_ && window_) SDL_SetWindowMouseGrab(window_, steering), mouse_grabbed_ = steering;
+    if (steering) {
+        if (cursor_hidden_) SDL_ShowCursor(), cursor_hidden_ = false;
+        mouse_used_ns_ = now;
+        return;
+    }
     if (cursor_hidden_ || scripted_) return;
     if (!mouse_used_ns_) mouse_used_ns_ = now;
     if (now - mouse_used_ns_ < 2'000'000'000) return;
@@ -549,6 +565,7 @@ void App::set_mod_enabled(const std::string& id, bool on) {
     config_.set(vfs_->mods_section(), id, on ? "on" : "off");
     save_config();
     vfs_->set_mod_enabled(id, on);
+    if (on) pcsx2_relister_.start(*vfs_); // Refresh a newly enabled pack loaded from its saved listing.
     apply_mod_shaders();
     use_texture_packs();
     sound_.reset(); // (its banks are read again, as the database is)

@@ -4,11 +4,15 @@
 // read again with it and the car checked as any other.
 
 #include "gt4r/app/online.h"
+#include "gt4r/formats/db/car_parts.h"
 #include "gt4r/formats/db/mod_cars.h"
+#include "gt4r/race/mod_car_body.h"
 #include "gt4r/net/mod_car_package.h"
 
 #include "base/log.h"
 #include "base/sha256.h"
+#include "game/wheel_package.h"
+#include "vfs/vfs.h"
 
 #include <map>
 #include <memory>
@@ -16,6 +20,12 @@
 namespace gt4r {
 
 namespace {
+struct Made {
+    std::string hash;
+    std::shared_ptr<const Bytes> blob;
+    u32 offered = 0; // the lobby's session it was offered to (Lobby::sessions)
+};
+
 std::map<std::string, std::string>& unshared() {
     static std::map<std::string, std::string> m; // by label: why
     return m;
@@ -31,19 +41,19 @@ void online_mod_cars(App& app, net::Lobby& l) {
     App* a = &app;
     // (set once: they read the database each time, which a package installed replaces)
     if (!l.describe_car)
-        l.describe_car = [a, &l](net::CarChoice& c) {
+        l.describe_car = [a, &l, generation = a->mods_generation(), made = std::map<std::string, Made>{}](net::CarChoice& c) mutable {
+            if (generation != a->mods_generation()) {
+                // The same paths can now hold different pictures, or a missing file may have been repaired.
+                made.clear();
+                unshared().clear();
+                generation = a->mods_generation();
+            }
             db::SpecDb* sdb = a->db();
             const db::ModCarDef* def = sdb ? sdb->mod_cars().def(c.label) : nullptr;
             if (!def) {
                 c.package.clear(), c.package_size = 0, c.donor.clear();
                 return;
             }
-            struct Made {
-                std::string hash;
-                std::shared_ptr<const Bytes> blob;
-                u32 offered = 0; // the lobby's session it was offered to (Lobby::sessions)
-            };
-            static std::map<std::string, Made> made; // a car's file -> its package
             auto it = made.find(def->file);
             if (it == made.end()) {
                 std::string why;
@@ -58,6 +68,42 @@ void online_mod_cars(App& app, net::Lobby& l) {
                 l.session().offer_package(m.hash, *m.blob), m.offered = l.sessions();
             c.package = it->second.hash, c.package_size = it->second.blob ? u32(it->second.blob->size()) : 0, c.donor = def->donor; // (no package: its donor alone)
         };
+    if (!l.describe_wheels)
+        l.describe_wheels = [a, &l, generation = a->mods_generation(), session = l.sessions(), cache = gt3r::game::WheelCache{}]
+                            (const net::CarChoice& c) mutable -> gt3r::game::OnlineCarExtra {
+            if (session != l.sessions() || generation != a->mods_generation()) {
+                cache.clear();
+                session = l.sessions();
+                generation = a->mods_generation();
+            }
+            db::SpecDb* sdb = a->db();
+            if (!sdb || !a->vfs()) return {};
+            std::string fitted;
+            if (c.garage) {
+                const db::PartId part = c.equipment.part(sim::Equipment::Wheel);
+                if (part != db::kNoPart && db::part_table(part) == u32(db::PartTable::Wheel))
+                    if (const db::Labels* labels = sdb->labels("WHEEL"))
+                        if (const std::string* name = labels->label(db::part_row_id(part))) fitted = *name;
+            }
+            const auto rims = race::mod_car_wheels(*sdb, c.label, fitted);
+            const auto labels = gt3r::game::wheels_to_share(*a->vfs(), fitted, rims.front, rims.rear);
+            return gt3r::game::offer_wheels(l.session(), cache, *a->vfs(), labels);
+        };
+    if (!l.wants_wheel)
+        l.wants_wheel = [a](const std::string& label) {
+            return a->vfs() && !a->vfs()->exists(a->vfs()->wheel_dirs().race + label);
+        };
+    if (!l.on_wheel)
+        l.on_wheel = [a](const gt3r::game::WheelOffer& wheel, Bytes blob, const std::string& from) -> std::string {
+            if (!a->vfs()) return "no wheel database";
+            std::string why;
+            const auto dir = gt3r::game::install_wheel_package(wheel, blob, *a->vfs(), a->mods_dir(), from, &why);
+            if (!dir) return "could not install wheel (" + why + ")";
+            LOG_INFO("Online: %s's wheel %s installed in %s", from.c_str(), wheel.label.c_str(), dir->c_str());
+            a->rescan_mods();
+            online_setup(*a);
+            return {};
+        };
     if (!l.wants_package)
         l.wants_package = [a](const net::CarChoice& c) {
             db::SpecDb* sdb = a->db();
@@ -69,7 +115,7 @@ void online_mod_cars(App& app, net::Lobby& l) {
             db::SpecDb* sdb = a->db();
             if (!sdb) return "no car database";
             std::string why;
-            const std::optional<gt3r::game::ModPackage> p = gt3r::game::parse_mod_package(blob, &why);
+            const std::optional<gt3r::game::ModPackage> p = net::parse_package(blob, &why);
             if (!p || !net::validate_package(*p, *sdb, c.label, &why)) {
                 LOG_WARN("Online: %s's package for %s refused: %s", from.c_str(), c.label.c_str(), why.c_str());
                 return "car mod rejected (" + why + ")";

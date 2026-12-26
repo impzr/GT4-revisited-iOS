@@ -278,6 +278,7 @@ TEST(settings_video_round_trip) {
     v.draw_distance = DrawDistance::Unlimited;
     v.msaa = 8, v.anisotropy = 16, v.render_scale = 1.25f, v.gamma = 1.15f, v.aspect = gt3r::platform::Aspect::Classic, v.gpu = Gpu::Gles;
     v.split_side_by_side = true;
+    v.thermal = false;
     v.smoke_picture = SmokePicture::Smaller;
     v.car_reflections = CarReflections::PerTriangle;
     v.scenery_sort = ScenerySort::Off;
@@ -286,7 +287,7 @@ TEST(settings_video_round_trip) {
     CHECK(Video::load(ini) == v);
     CHECK(Video::load(gt3r::IniDocument::parse(ini.serialize())) == v);
     // The log's words for it: config.ini's.
-    CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, weather_effects auto, dynamic_resolution on, "
+    CHECK_EQ(describe(v), std::string("fullscreen on, vsync off, limit_60fps on, thermal off, msaa 8, anisotropy 16, texture_compression on, render_scale 1.25, smoke_picture smaller, car_reflection_method triangle, scenery_sort off, menu_car_stage full, weather_effects auto, dynamic_resolution on, "
                                       "menu_models console, texture_packs off, car_detail high, generate_mod_lods on, draw_distance unlimited, showroom_wheels " + std::string(v.showroom_wheels ? "on" : "off") +
                                       ", aspect 4:3, stretch_images_to_16_9 off, split_screen side_by_side, gamma 1.15, gpu gles"));
     // Back to the defaults: the same again (gamma's line goes).
@@ -334,6 +335,23 @@ TEST(settings_video_round_trip) {
     CHECK(Video::load(gt3r::IniDocument::parse("[video]\nsplit_screen = side_by_side\n")).split_side_by_side);
     CHECK(!Video::load(gt3r::IniDocument::parse("[video]\nsplit_screen = wide\n")).split_side_by_side);
     CHECK(odd.gpu == Gpu::Off);
+    // The thermal governor: on (auto) unless off is written.
+    CHECK(Video{}.thermal && odd.thermal);
+    CHECK(!Video::load(gt3r::IniDocument::parse("[video]\nthermal = off\n")).thermal);
+    CHECK(Video::load(gt3r::IniDocument::parse("[video]\nthermal = auto\n")).thermal);
+    {
+        gt3r::IniDocument c;
+        Video v;
+        v.limit_60fps = true;
+        v.save(c);
+        CHECK(!c.get("video", "thermal"));
+        v.thermal = false;
+        v.save(c);
+        CHECK(!Video::load(c).thermal && Video::load(c).limit_60fps);
+        v.thermal = true;
+        v.save(c);
+        CHECK(Video::load(c).thermal && Video::load(c).limit_60fps);
+    }
     CHECK(std::fabs(odd.gamma - 2.0f) < 1e-6f);
 }
 
@@ -361,6 +379,21 @@ TEST(settings_resolutions) {
     r = resolutions(0.62f, 1.0f, 1.0f);
     CHECK_EQ(r.back().name, std::string("100%"));
     CHECK_EQ(r[resolution_index(r, std::nullopt)].name, std::string("Automatic (up to 100%)"));
+    // Its pixels beside a size: 300% of a 3840x2160 window is 11520x6480; Automatic and an unknown window: the name alone.
+    CHECK_EQ(resolution_name({3.0f, "300%"}, 3840, 2160), std::string("300% (11520x6480)"));
+    CHECK_EQ(resolution_name({0.75f, "75%"}, 2400, 1080), std::string("75% (1800x810)"));
+    CHECK_EQ(resolution_name({std::nullopt, "Automatic (100%)"}, 3840, 2160), std::string("Automatic (100%)"));
+    CHECK_EQ(resolution_name({1.0f, "100%"}, 0, 0), std::string("100%"));
+    // The race picture the percent applies to: the window's with fill, letterboxed with 16:9 or 4:3.
+    using gt3r::platform::Aspect;
+    CHECK(race_picture_pixels(Aspect::Fill, 2400, 1080) == std::make_pair(2400, 1080));
+    CHECK(race_picture_pixels(Aspect::Wide, 2400, 1080) == std::make_pair(1920, 1080));
+    CHECK(race_picture_pixels(Aspect::Classic, 3840, 2160) == std::make_pair(2880, 2160));
+    CHECK(race_picture_pixels(Aspect::Fill, 0, 0) == std::make_pair(0, 0));
+    const auto [wide_w, wide_h] = race_picture_pixels(Aspect::Wide, 2400, 1080);
+    CHECK_EQ(resolution_name({0.75f, "75%"}, wide_w, wide_h), std::string("75% (1440x810)"));
+    const auto [classic_w, classic_h] = race_picture_pixels(Aspect::Classic, 3840, 2160);
+    CHECK_EQ(resolution_name({3.0f, "300%"}, classic_w, classic_h), std::string("300% (8640x6480)"));
 }
 
 TEST(settings_game_area) {
@@ -375,9 +408,24 @@ TEST(settings_game_area) {
     DisplayPlace right;
     right.x = 600, right.anchor_x = 1 | 4 | 8;
     CHECK_EQ(place_x(right, true), 696.0f);
+    // The opening card's logo keeps its bottom right on the picture, even when touch pedals move the meters.
+    const DisplayRect logo = place_rect(kCourseLogo, 128, 64, false);
+    CHECK_EQ(logo.x + logo.w, 604.0f);
+    CHECK_EQ(logo.y + logo.h, 441.0f);
+    CHECK_EQ(place_rect(kCourseLogo, 128, 64, true).x, logo.x + 96);
     set_wide_push(anchor_push(wide));
     CHECK(std::fabs(place_x(right, true) - (600 + anchor_push(wide))) < 1e-3f);
     CHECK_EQ(place_x(right, false), 600.0f);
+    take_lower_box(true);
+    set_touch_shift(180, 0);
+    const DisplayRect phone = place_rect(kCourseLogo, 128, 64, true);
+    CHECK(std::fabs(phone.x - logo.x - anchor_push(wide)) < 1e-3f);
+    CHECK_EQ(phone.y, logo.y);
+    CHECK_EQ(take_lower_box(true).w, 0.0f);
+    right.y = 420;
+    CHECK(std::fabs(place_x(right, true) - (600 + anchor_push(wide) - 180)) < 1e-3f);
+    take_lower_box(true);
+    set_touch_shift(0, 0);
     set_wide_push(96.0f);
     // A picture narrower than 4:3 (fill on a screen squarer than 4:3): the canvas fits its width, in the middle, with room above
     // and below; at 4:3 and wider it is 360 tall with none.

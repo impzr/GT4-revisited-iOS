@@ -28,21 +28,22 @@
 #include "platform/file_window.h"
 #include "platform/display_insets.h"
 #include "platform/recent_discs.h"
+#include "platform/thermal.h"
 #include "render/dynamic_scale.h"
 #include "render/gamma_pass.h"
 #include "render/gpu_context.h"
+#include "render/thermal_governor.h"
 #include "scene/model.h"
 #include "vfs/pcsx2_relister.h"
 #include "vfs/vfs.h"
 
 #include <SDL3/SDL.h>
 
+#include <atomic>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
-#include <variant>
 #include <vector>
 
 namespace gt4r {
@@ -134,6 +135,8 @@ public:
     bool renderer_needs_restart() const { return video_.gpu != video_started_; }
     bool fullscreen() const;
     double refresh_rate() const; // the display's, 0 when it is not known
+    // Keep Frame rate selectable while thermal control temporarily lowers the display's refresh.
+    double frame_rate_setting_hz() const { return thermal_on_ && thermal_top_hz_ > 1 ? thermal_top_hz_ : refresh_rate(); }
     // "Display: ..." in the log (the window, the display's rate and the [video] settings) when it differs from the last one written:
     // at the start, after a setting changes and as a race starts (a window resized meanwhile).
     void log_display();
@@ -310,6 +313,9 @@ public:
     // read in Gran Turismo 4's layout: formats/db/specdb_prologue.h).
     db::SpecDb* db();
     gt3r::InputManager& input() { return *input_; }
+    // A race calls this on each frame a player drives (not paused, not a replay): with mouse steering on (ours, the engine's
+    // [playerN] mouse_steering), the arrow stays in view and in the window (idle_cursor).
+    void note_driving() { driving_ = true; }
     gt3r::AudioEngine& audio() { return *audio_; }
     // The open disc's sound (the menus' effects and music, the bank library the cars' sounds
     // use), made on first use; null without a disc.
@@ -369,6 +375,11 @@ private:
     void layout_ui(bool game, bool view = false);
     void load_settings();
     void apply_frame_limit();
+    // (app_thermal.cpp) The thermal governor ([video] thermal; the engine's render/thermal_governor.h), Android only: started
+    // again when Limit to 60 fps or the setting changes; fed every frame; its step applied (the frame limit, the display mode).
+    void thermal_start();
+    void thermal_frame(double wall_ms, bool judged);
+    double thermal_apply(float hz); // request a refresh if needed and return SDL's limit for the current mode
     // A finger going down (SDL's own event or the mouse it makes of it) that the top screen takes over the on-screen controls
     // (Screen::takes_touch).
     bool screen_takes_touch(const SDL_Event& local) const;
@@ -422,6 +433,14 @@ private:
     PerformanceHint performance_hint_;
     gt3r::render::DynamicScale dynamic_;
     bool dynamic_on_ = false;
+    gt3r::platform::ThermalMonitor thermal_monitor_;
+    gt3r::render::ThermalGovernor thermal_;
+    bool thermal_on_ = false;
+    float thermal_top_hz_ = 0;    // the fastest refresh Android has chosen for this display without a request
+    float thermal_hz_asked_ = -1; // the display mode last asked for (0: the system's choice)
+    void* thermal_surface_ = nullptr; // the window surface it was asked for on
+    std::atomic<bool> thermal_resumed_{false}; // reapply the preference on the game thread, even if the surface address was reused
+    double thermal_poll_s_ = 0, thermal_trace_s_ = 0;
     gt3r::render::DetailBudget detail_;
     std::unique_ptr<gt3r::render::GammaPass> gamma_pass_;
     bool gamma_frame_ = false;
@@ -430,6 +449,7 @@ private:
     Uint64 fps_last_ = 0;
     Uint64 mouse_used_ns_ = 0;
     bool cursor_hidden_ = false, screenshot_wanted_ = false;
+    bool driving_ = false, mouse_grabbed_ = false; // note_driving's frame; the window holds the mouse (mouse steering)
     gt3r::PointerInput pointer_;
     std::vector<gt3r::PointerInput::Action> pointer_actions_, scripted_pointer_;
     std::string dropped_mod_;
@@ -481,6 +501,9 @@ private:
     SDL_Mutex* dialog_mutex_ = nullptr;
     std::string dialog_result_;
     std::string last_error_;
+#if defined(SDL_PLATFORM_ANDROID)
+    gt3r::platform::AndroidDiscPicker disc_picker_;
+#endif
 
     std::string browse_;                // --browse: a file the browser opens at start
     std::string start_;                 // --screen cars | courses: the hub's item opened at start
@@ -583,6 +606,7 @@ class RacePlaylist;
 // the screen below.
 namespace menu {
 class Runtime;
+struct GameState;
 struct RaceRequest;
 }
 namespace net {
@@ -605,10 +629,10 @@ struct RaceStart {
     // The title's time-out plays it (a demonstration's recorded race, sequence "replay"): any button ends it and the time-out
     // (the menus' menu_result "terminate", menu::autodemo_step).
     bool attract = false;
-    // An online race the lobby loaded (net/online_race.h): its cars, rules and places in place of the fields above, and the
-    // game's options (menu::GameState::options; empty: a new game's).
+    // An online race the lobby loaded (net/online_race.h): its cars, rules and places in place of the fields above.
     std::shared_ptr<const net::OnlineRace> online;
-    std::map<std::string, std::variant<s32, float, std::string>> options;
+    // The race copies this player's options and Spec II switches at launch. A scripted lobby has no game.
+    const menu::GameState* online_game = nullptr;
     // The races' music of a race without `menus` (an online race: the game's play list, which the lobby takes back after it);
     // null: a new game's, from where the last race left it.
     std::shared_ptr<audio::RacePlaylist> playlist;
