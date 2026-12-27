@@ -1,4 +1,4 @@
-This is an unsigned iOS build of GT3 Revisited based on the original project by matt-pulsipher: https://github.com/matt-pulsipher/GT3-revisited with no changes to the game code.
+This is an unsigned iOS build of GT4 Revisited based on the original project by matt-pulsipher: https://github.com/matt-pulsipher/GT3-revisited with no changes to the game code.
 
 **Important:** You need AltStore, Sideloadly, or LiveContainer to sign and install this IPA on your iPhone/iPad using your own Apple ID. Note that with a free Apple ID, the app will need to be re-signed every 7 days.
 
