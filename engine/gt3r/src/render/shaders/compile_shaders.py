@@ -2,7 +2,8 @@
 """Regenerates src/render/shaders/generated/*.h from the GLSL sources.
 
 Shaders are authored once in Vulkan GLSL (model.vert, model.frag) and
-compiled offline (model.vert twice: model_clip_vert with CLIPPED defined):
+compiled offline, each once per entry of SHADERS below with its defines (model.vert as
+model_vert, model_clip_vert with CLIPPED defined, and more):
 
     GLSL --glslangValidator--> SPIR-V --spirv-opt (-O less redundancy elimination)--> SPIR-V (Vulkan: Linux, Android, Windows)
     SPIR-V --spirv-cross-----> MSL      (Metal: macOS, iOS)
@@ -15,10 +16,12 @@ The outputs are committed, so normal builds (CI, Android Gradle) need no
 shader tools. Only run this after editing a shader:
 
     brew install glslang spirv-tools spirv-cross        # or the Vulkan SDK
-    python3 src/render/shaders/compile_shaders.py
+    python3 src/render/shaders/compile_shaders.py                 # all sources
+    python3 src/render/shaders/compile_shaders.py model.vert      # all variants of one source
 
 See docs/dev/RENDERING.md.
 """
+import argparse
 import json
 import os
 import pathlib
@@ -61,7 +64,7 @@ SHADERS = [("model_vert", "model.vert", [], []), ("model_clip_vert", "model.vert
            ("texture_check_frag", "texture_check.frag", [], [])]
 # The optional lighting, post-processing and spray passes (render/cinema_pass.*): (name, source, definitions).
 # Vulkan and Metal only (CinemaPass is off on OpenGL ES), so no GLSL ES; compute shaders among them.
-CINEMA = [("cinema_quad_vert", "cinema_quad.vert", []),
+CINEMA = [("cinema_quad_vert", "present.vert", []),
           ("cinema_aux_vert", "cinema_aux.vert", []), ("cinema_aux_frag", "cinema_aux.frag", []),
           ("cinema_aux_opaque_frag", "cinema_aux.frag", ["AUX_OPAQUE"]),
           ("cinema_emissive_vert", "cinema_emissive.vert", []), ("cinema_emissive_frag", "cinema_emissive.frag", []),
@@ -220,11 +223,20 @@ OPT_PASSES = [
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Regenerate all variants of the selected shader sources.")
+    parser.add_argument("sources", nargs="*", help="source names such as model.vert (default: all sources)")
+    sources = set(parser.parse_args().sources)
+    jobs = [(name, src, defines, es_defines, True) for name, src, defines, es_defines in SHADERS]
+    jobs += [(name, src, defines, [], False) for name, src, defines in CINEMA]
+    unknown = sources - {job[1] for job in jobs}
+    if unknown:
+        parser.error("unknown shader source(s): " + ", ".join(sorted(unknown)))
+
     OUT.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
-        jobs = [(name, src, defines, es_defines, True) for name, src, defines, es_defines in SHADERS]
-        jobs += [(name, src, defines, [], False) for name, src, defines in CINEMA]
         for name, src, defines, es_defines, with_gles in jobs:
+            if sources and src not in sources:
+                continue
             spv = os.path.join(tmp, name + ".spv")
             flags = [f"-D{d}" for d in defines]
             run("glslangValidator", "-V", "--quiet", *flags, str(HERE / src), "-o", spv)
@@ -273,7 +285,10 @@ inline constexpr char {name}_gles_samplers[] = "{es_samplers}";
 
 }} // namespace gt3r::render::shaders
 """
-            (OUT / f"{name}.h").write_text(header)
+            # Preserve the timestamp so unchanged variants leave their C++ consumers up to date.
+            output = OUT / f"{name}.h"
+            if not output.exists() or output.read_text() != header:
+                output.write_text(header)
             print(f"{name}: {len(spirv)} bytes SPIR-V, {len(msl)} bytes MSL, {len(es)} bytes GLSL ES")
 
 

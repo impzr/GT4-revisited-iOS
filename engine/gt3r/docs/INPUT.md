@@ -97,18 +97,15 @@ then its device stays), and a named `device` stays. `wheel` with a named
 gamepad's set, `joy.*` to the wheel's, keys, mouse buttons and `tilt` to the
 keyboard's. The config still carries `preset` and `device` for older builds.
 
-When nothing player 1 has can drive the menus (no device and no keyboard to
-use, or nothing readable bound to Cross and Up / Down), the menus outside races
-(ours and the game's) read every connected controller with the gamepad layout's
-buttons and the keyboard with its default keys, as Settings does, so the game
-can't be left without a way back. Races always read each player's own controls.
+Settings accepts player 1's controls plus the default buttons on every
+connected gamepad and any default keys unused by player 1's menu bindings.
+For example, if you move W from Cross to D-pad Up, it only moves up. With
+player 1's keyboard disabled, all default keys work in Settings.
 
-Settings (every page, from our main menu or from the game's Key Configuration)
-also reads every connected controller with the gamepad layout's buttons and the
-keyboard with its default keys, besides player 1's own controls, so a choice or
-bindings that leave player 1 without a working controller can always be changed
-back. The game's menus and races follow the player's controls only, and nothing
-else reads while a binding is being captured.
+Other menus use the same fallback when the game can't detect a device with
+bindings for both Cross and vertical movement. This can happen on Android
+even while a physical keyboard is sending key presses. Races always use each
+player's own controls. While capturing a binding, Settings ignores other input.
 
 **Controllers in the background** (desktop; Settings → Controls, `[input]
 background`, off by default): controllers, wheels and joysticks keep driving
@@ -692,7 +689,7 @@ mode = auto            ; auto | on | off
 steering = buttons     ; buttons (Left / Right) | drag | tilt (roll the device like a wheel)
 pedals = position      ; position | area (touch pressure/size, where the screen reports it) | full
 pedal_min = 0.35       ; pressure at the bottom of a pedal (position mode)
-steer_range = 0.14     ; drag distance for full lock, fraction of the screen width
+steer_range = 0.14     ; drag distance for full lock, fraction of the 640-unit UI width
 look = drag            ; drag (a finger on the open screen looks around) | off
 tilt_range = 45        ; tilt steering: degrees of roll for full lock
 tilt_deadzone = 0.04   ; fraction of full lock

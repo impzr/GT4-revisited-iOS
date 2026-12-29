@@ -43,6 +43,41 @@ TouchControls driving(TouchConfig cfg = {}) {
     return t;
 }
 
+// Button `c`'s touch area (1.2 times its size) clear of every other control's but the steering's and `own`'s.
+void check_clear(const TouchControls& t, const Widget& c, PadButton own) {
+    const float hr = c.w * 1.2f; // touch radius
+    for (const Widget& w : t.widgets()) {
+        if (w.kind == Widget::Kind::Steering || w.button == own) continue;
+        if (w.shape == Widget::Shape::Circle) CHECK(std::hypot(w.x - c.x, w.y - c.y) > hr + w.w * 1.2f);
+        else CHECK(c.y + hr < w.y || c.x + hr < w.x || c.x - hr > w.x + w.w); // above, left or right of it
+    }
+}
+
+// An input and a pad target by name (checked to read), and the inputs a profile binds to a target.
+InputSource src(const char* s) {
+    InputSource out;
+    CHECK(InputSource::parse(s, out));
+    return out;
+}
+
+PadTarget target(const char* s) {
+    PadTarget out;
+    CHECK(PadTarget::parse(s, out));
+    return out;
+}
+
+std::vector<InputSource> sources(const Profile& p, const PadTarget& t) {
+    std::vector<InputSource> out;
+    for (const Binding& b : p.bindings)
+        if (b.target == t) out.push_back(b.source);
+    return out;
+}
+
+// Whether a profile binds `source` to `t`.
+bool has(const Profile& p, const PadTarget& t, const InputSource& source) {
+    return std::any_of(p.bindings.begin(), p.bindings.end(), [&](const Binding& b) { return b.target == t && b.source == source; });
+}
+
 } // namespace
 
 // The VR controllers' menu layout (B back, Y Circle) on their pad alone: a real pad in the same
@@ -371,12 +406,7 @@ TEST(touch_reverse_button) {
         const Widget rz = *find_widget(z, Widget::Kind::Button, PadButton::Triangle);
         CHECK(rz.y - rz.w >= 14 && rz.x + rz.w <= 626);
         CHECK(rz.x == find_widget(z, Widget::Kind::Button, size <= 1.44f ? PadButton::R2 : PadButton::Circle)->x);
-        const float hr = rz.w * 1.2f; // touch radius
-        for (const Widget& w : z.widgets()) {
-            if (w.kind == Widget::Kind::Steering || w.button == PadButton::Triangle) continue;
-            if (w.shape == Widget::Shape::Circle) CHECK(std::hypot(w.x - rz.x, w.y - rz.y) > hr + w.w * 1.2f);
-            else CHECK(rz.y + hr < w.y || rz.x + hr < w.x || rz.x - hr > w.x + w.w); // above, left or right of it
-        }
+        check_clear(z, rz, PadButton::Triangle);
     }
 
     CHECK(t.finger_down(1, rev.x, rev.y, 0.3f));
@@ -441,13 +471,8 @@ TEST(touch_look_back_button) {
         TouchControls z = driving(cfg);
         z.set_switches({.ghost = true, .line = true});
         const Widget lz = *find_widget(z, Widget::Kind::Button, PadButton::L1);
-        const float hr = lz.w * 1.2f;
         CHECK(lz.y - lz.w >= 0 && lz.x + lz.w <= 640);
-        for (const Widget& w : z.widgets()) {
-            if (w.kind == Widget::Kind::Steering || w.button == PadButton::L1) continue;
-            if (w.shape == Widget::Shape::Circle) CHECK(std::hypot(w.x - lz.x, w.y - lz.y) > hr + w.w * 1.2f);
-            else CHECK(lz.y + hr < w.y || lz.x + hr < w.x || lz.x - hr > w.x + w.w);
-        }
+        check_clear(z, lz, PadButton::L1);
     }
     CHECK(t.finger_down(1, look.x, look.y, 1.0f));
     t.update(0.016, 0);
@@ -960,6 +985,12 @@ TEST(input_keyboard_stays_on_unlisted_wheel) {
         CHECK(in.keyboard_active(0) == !listed);
         CHECK(in.bind(0, cross, button, true));
         CHECK(!in.keyboard_active(0)); // its own buttons: the setting holds
+        SDL_Event key{};
+        key.type = SDL_EVENT_KEY_DOWN;
+        key.key.scancode = SDL_SCANCODE_RETURN;
+        in.handle_event(key);
+        in.update(0.016);
+        CHECK(!in.pad(0).down(PadButton::Cross) && in.any_device_pad().down(PadButton::Cross)); // Settings still works
         in.reset_bindings(0);
         CHECK(in.keyboard_active(0) == !listed);
         in.set_keyboard(0, true);
@@ -1038,24 +1069,18 @@ TEST(input_auto_prefers_a_wheel) {
 // player splits by input type: pad inputs to the pad's set, raw joystick inputs to the wheel's,
 // keys, mouse buttons and tilt to the keyboard's; a part that is just the layout's isn't kept.
 TEST(input_old_preset_migration) {
-    struct Case {
-        const char* preset;
-        const char* controller;
-        const char* base; // where the pad inputs go
-    };
-    for (const Case& c : {Case{"racing", "auto", "player1"}, Case{"classic", "auto", "player1"},
-                          Case{"wheel", "auto", "player1"}, Case{"keyboard", "auto", "player1"}}) {
+    for (const char* preset : {"racing", "classic", "wheel", "keyboard"}) {
         InputManager input;
-        input.load(IniDocument::parse(std::string("[player1]\npreset = ") + c.preset +
+        input.load(IniDocument::parse(std::string("[player1]\npreset = ") + preset +
                                       "\n[player1.bindings]\nCircle = pad.north | key.K\n"
                                       "[player1.race]\nR1 = pad.west | key.V\n"));
-        CHECK(input.device_filter(0) == c.controller);
+        CHECK(input.device_filter(0) == "auto");
         CHECK(input.is_custom(0) && input.is_race_custom(0)); // no device here: the keyboard's set
         IniDocument out;
         input.save(out);
-        CHECK(out.get("player1", "controller") == c.controller);
-        CHECK(out.get(std::string(c.base) + ".bindings", "Circle") == "pad.north");
-        CHECK(out.get(std::string(c.base) + ".race", "R1") == "pad.west");
+        CHECK(out.get("player1", "controller") == "auto");
+        CHECK(out.get("player1.bindings", "Circle") == "pad.north");
+        CHECK(out.get("player1.race", "R1") == "pad.west");
         CHECK(out.get("player1.keyboard.bindings", "Circle") == "key.K");
         CHECK(out.get("player1.keyboard.race", "R1") == "key.V");
         InputManager again; // read back as a new config: the same
@@ -1112,22 +1137,6 @@ TEST(input_old_preset_migration) {
 // per set. The keyboard's set is one per player, the same whatever controller is in use (Keyboard
 // only too); the controller's is per kind (pad, wheel).
 TEST(input_binding_sets) {
-    auto src = [](const char* s) {
-        InputSource out;
-        CHECK((InputSource::parse(s, out)));
-        return out;
-    };
-    auto target = [](const char* s) {
-        PadTarget out;
-        CHECK((PadTarget::parse(s, out)));
-        return out;
-    };
-    auto sources = [](const Profile& p, const PadTarget& t) {
-        std::vector<InputSource> out;
-        for (const Binding& b : p.bindings)
-            if (b.target == t) out.push_back(b.source);
-        return out;
-    };
     using V = std::vector<InputSource>;
     constexpr DeviceKind Pad = DeviceKind::Pad, Wheel = DeviceKind::Wheel, Alone = DeviceKind::Keyboard;
     constexpr BindingSet Ctl = BindingSet::Controller, Keys = BindingSet::Keyboard;
@@ -1175,22 +1184,6 @@ TEST(input_binding_sets) {
 // behind, the RX halves Look left and Look right, which take buttons and keys (the whole axes refuse
 // them). Replacing the stick on Look left / right keeps them.
 TEST(input_look_around_controls) {
-    auto src = [](const char* s) {
-        InputSource out;
-        CHECK((InputSource::parse(s, out)));
-        return out;
-    };
-    auto target = [](const char* s) {
-        PadTarget out;
-        CHECK((PadTarget::parse(s, out)));
-        return out;
-    };
-    auto sources = [](const Profile& p, const PadTarget& t) {
-        std::vector<InputSource> out;
-        for (const Binding& b : p.bindings)
-            if (b.target == t) out.push_back(b.source);
-        return out;
-    };
     using V = std::vector<InputSource>;
     constexpr DeviceKind Pad = DeviceKind::Pad;
     constexpr BindingSet Ctl = BindingSet::Controller, Keys = BindingSet::Keyboard;
@@ -1335,11 +1328,6 @@ TEST(input_capture_cancel) {
 // editor get none (a stick's get kStickDeadzone), and the wheel's saved sets drop the stick dead
 // zone they were given before. The pad keeps each axis at its full resolution next to its byte.
 TEST(input_wheel_axes_no_deadzone) {
-    auto src = [](const char* s) {
-        InputSource out;
-        CHECK(InputSource::parse(s, out));
-        return out;
-    };
     auto deadzone = [](const Profile& p, const char* target) {
         PadTarget t;
         CHECK(PadTarget::parse(target, t));
@@ -1388,11 +1376,6 @@ TEST(input_wheel_axes_no_deadzone) {
 // rests at an end, so the capture's half (past the middle) would leave the first half of the
 // travel dead. An axis resting in the middle (combined pedals, a stick) keeps its half.
 TEST(input_pedal_whole_travel) {
-    auto src = [](const char* s) {
-        InputSource out;
-        CHECK(InputSource::parse(s, out));
-        return out;
-    };
     auto find = [](const Profile& p, const char* target) {
         PadTarget t;
         CHECK(PadTarget::parse(target, t));
@@ -1420,9 +1403,6 @@ TEST(input_pedal_whole_travel) {
     CHECK(!find(p, "LX").options.pedal);
 }
 
-// A wheel's pedals captured in Settings and the steering curve, on SDL's virtual wheel: half a
-// pedal's travel is half pressure, and the race (not the menus) steers through the wheel's curve,
-// kept apart from other controllers' and saved per player.
 TEST(input_steering_curve_shape) {
     // Ends kept, sign kept, rising, and at most ~3.7 times linear at the centre (no power curve's infinite slope:
     // the force feedback oscillated around it, issue 134).
@@ -1617,10 +1597,9 @@ TEST(input_steering_deadzone) {
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
-// The wheel layout's pedals on axes that aren't: an axis idling at the centre since it connected (a
-// Simucube's Y axis) doesn't hold gas and Cross half way, in races or menus. One that moves is an
-// axis like any other (some pedals report the middle until first pressed).
-TEST(input_pedal_on_idle_centred_axis) {
+// Runs `body` with player 1 on a new virtual "Test Wheel" (three axes, ten buttons); `frame` pumps the wheel's events
+// into `in` and steps it 1/60 s.
+void with_test_wheel(const std::function<void(InputManager& in, SDL_Joystick* wheel, const std::function<void()>& frame)>& body) {
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SKIP("no SDL gamepad subsystem");
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
@@ -1635,11 +1614,23 @@ TEST(input_pedal_on_idle_centred_axis) {
         InputManager in;
         in.set_device_filter(0, desc.name); // player 1 on it, whatever else is connected or connects
         in.set_background(true); // no window has the focus here
-        auto frame = [&] {
+        body(in, wheel, [&] {
             SDL_UpdateJoysticks();
             for (SDL_Event e; SDL_PollEvent(&e);) in.handle_event(e);
             in.update(1.0 / 60);
-        };
+        });
+        in.set_background(false);
+        SDL_CloseJoystick(wheel);
+    }
+    if (id) SDL_DetachVirtualJoystick(id);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+}
+
+// The wheel layout's pedals on axes that aren't: an axis idling at the centre since it connected (a
+// Simucube's Y axis) doesn't hold gas and Cross half way, in races or menus. One that moves is an
+// axis like any other (some pedals report the middle until first pressed).
+TEST(input_pedal_on_idle_centred_axis) {
+    with_test_wheel([](InputManager& in, SDL_Joystick* wheel, const std::function<void()>& frame) {
         SDL_SetJoystickVirtualAxis(wheel, 1, 0); // reports the middle; axis 2 hasn't reported at all
         frame();
         CHECK(in.kind(0) == DeviceKind::Wheel);
@@ -1655,34 +1646,15 @@ TEST(input_pedal_on_idle_centred_axis) {
         frame();
         CHECK(in.race_pad(0).down(PadButton::Cross) && in.race_pad(0).press(PadButton::Cross) == 128);
         CHECK(!in.race_pad(0).down(PadButton::Square)); // the other still idle
-        in.set_background(false);
-        SDL_CloseJoystick(wheel);
-    }
-    if (id) SDL_DetachVirtualJoystick(id);
-    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    });
 }
 
+// A wheel's pedals captured in Settings and the steering curve, on SDL's virtual wheel: half a
+// pedal's travel is half pressure, and the race (not the menus) steers through the wheel's curve,
+// kept apart from other controllers' and saved per player.
 TEST(input_virtual_wheel_pedals_and_steering_curve) {
-    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SKIP("no SDL gamepad subsystem");
-    SDL_VirtualJoystickDesc desc;
-    SDL_INIT_INTERFACE(&desc);
-    desc.type = SDL_JOYSTICK_TYPE_WHEEL;
-    desc.name = "Test Wheel";
-    desc.naxes = 3;
-    desc.nbuttons = 10;
-    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
-    SDL_Joystick* wheel = id ? SDL_OpenJoystick(id) : nullptr;
-    CHECK(wheel != nullptr);
-    if (wheel) {
-        InputManager in;
-        in.set_device_filter(0, desc.name); // player 1 on it, whatever else is connected or connects
-        in.set_background(true); // no window has the focus here
+    with_test_wheel([](InputManager& in, SDL_Joystick* wheel, const std::function<void()>& frame) {
         auto axis = [&](int a, Sint16 v) { SDL_SetJoystickVirtualAxis(wheel, a, v); };
-        auto frame = [&] {
-            SDL_UpdateJoysticks();
-            for (SDL_Event e; SDL_PollEvent(&e);) in.handle_event(e);
-            in.update(1.0 / 60);
-        };
         axis(1, -32768), axis(2, 32767); // gas rests at -1, brake at +1
         frame();
         CHECK(in.kind(0) == DeviceKind::Wheel && in.wheel_steering(0));
@@ -1740,11 +1712,7 @@ TEST(input_virtual_wheel_pedals_and_steering_curve) {
         CHECK(again.steering_curve(0) == 2.0f);
         again.set_device_filter(0, InputManager::kKeyboardOnly); // not the wheel: the other curve
         CHECK(again.steering_curve(0) == InputManager::kSteeringCurveMax);
-        in.set_background(false);
-        SDL_CloseJoystick(wheel);
-    }
-    if (id) SDL_DetachVirtualJoystick(id);
-    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+    });
 }
 
 // A controller's triggers on the race's accelerator and brake (the modern layout's) press from the
@@ -1809,11 +1777,6 @@ TEST(input_triggers_race_pedal_threshold) {
 // refused, and the axis keeps its inputs (the keyboard's A / D halves included). Tilt sits in the
 // keyboard's set, so it is read whatever the controller, a phone with no pad included.
 TEST(input_full_axis_and_tilt) {
-    auto src = [](const char* s) {
-        InputSource out;
-        CHECK(InputSource::parse(s, out));
-        return out;
-    };
     PadTarget steer;
     CHECK(PadTarget::parse("LX", steer));
     PlayerBindings b;
@@ -1866,9 +1829,6 @@ TEST(input_custom_kept) {
     InputSource rb, k;
     CHECK(PadTarget::parse("R1", view) && PadTarget::parse("Circle", circle));
     CHECK(InputSource::parse("pad.rightshoulder", rb) && InputSource::parse("key.K", k));
-    auto has = [](const Profile& p, const PadTarget& t, const InputSource& src) {
-        return std::any_of(p.bindings.begin(), p.bindings.end(), [&](const Binding& b) { return b.target == t && b.source == src; });
-    };
     PlayerBindings b;
     CHECK(b.bind(DeviceKind::Pad, true, view, rb, true) && b.bind(DeviceKind::Pad, false, circle, k, true));
     CHECK(b.custom(DeviceKind::Pad, true) && b.custom(DeviceKind::Pad, false));
@@ -1905,9 +1865,6 @@ TEST(input_gt3_start_custom) {
     CHECK(PadTarget::parse("R1", view) && PadTarget::parse("Cross", accel));
     CHECK(InputSource::parse("pad.rightshoulder", rb) && InputSource::parse("pad.south", south));
     CHECK(InputSource::parse("key.Return", ret) && InputSource::parse("pad.east", east));
-    auto has = [](const Profile& p, const PadTarget& t, const InputSource& src) {
-        return std::any_of(p.bindings.begin(), p.bindings.end(), [&](const Binding& b) { return b.target == t && b.source == src; });
-    };
     PlayerBindings b;
     CHECK(b.bind(DeviceKind::Pad, true, accel, east, true)); // a custom set made under Modern
     b.set_race_layout(DeviceKind::Pad, "gt3");
@@ -1946,17 +1903,14 @@ TEST(input_player_keys_apart) {
     PadTarget accel, brake, left;
     CHECK(PadTarget::parse("Cross", accel) && PadTarget::parse("Square", brake) && PadTarget::parse("LX-", left));
     const Profile& race = p2.set(DeviceKind::Keyboard, true, BindingSet::Keyboard);
-    auto on = [&](const PadTarget& t, const InputSource& s) {
-        return std::any_of(race.bindings.begin(), race.bindings.end(), [&](const Binding& b) { return b.target == t && b.source == s; });
-    };
-    CHECK(on(accel, i) && on(brake, k) && on(left, j));
+    CHECK(has(race, accel, i) && has(race, brake, k) && has(race, left, j));
     // Player 1's right stick: Home / End / Page Up / Page Down.
     InputSource home;
     CHECK(InputSource::parse("key.Home", home));
     PadTarget rx;
     CHECK(PadTarget::parse("RX-", rx));
     const Profile& menu1 = p1.set(DeviceKind::Keyboard, false, BindingSet::Keyboard);
-    CHECK(std::any_of(menu1.bindings.begin(), menu1.bindings.end(), [&](const Binding& b) { return b.target == rx && b.source == home; }));
+    CHECK(has(menu1, rx, home));
     // InputManager gives player 2 their own set.
     InputManager input;
     CHECK(input.bindings(1, true, BindingSet::Keyboard).bindings.size() == race.bindings.size());
@@ -2091,6 +2045,39 @@ TEST(input_settings_menu_any_device) {
     custom.set_overlay(0, ov);
     custom.update(0.016);
     CHECK(custom.any_device_pad().down(PadButton::Circle));
+}
+
+// Without a bound Cross, even a host that lists a keyboard takes the same menu fallback
+// as Android when it delivers key events without listing the keyboard.
+TEST(input_menu_fallback_respects_remapped_keys) {
+    InputManager in;
+    in.load(IniDocument::parse("[player1]\ncontroller = keyboard\n[player1.keyboard.bindings]\n"
+                               "Up = key.W\nDown = key.S\nLeft = key.A\nRight = key.D\n"));
+    auto press = [&](SDL_Scancode key) {
+        SDL_Event e{};
+        e.type = SDL_EVENT_KEY_DOWN;
+        e.key.scancode = key;
+        in.handle_event(e);
+        in.update(0.016);
+    };
+    auto direction = [&](SDL_Scancode key, PadButton button) {
+        press(key);
+        CHECK(in.pad(0).down(button));
+        CHECK(in.menu_pad().buttons == in.pad(0).buttons);
+        CHECK(in.any_device_pad().buttons == in.pad(0).buttons);
+        CHECK(in.any_device_pad().axis(PadAxis::LX) == 128);
+    };
+    direction(SDL_SCANCODE_S, PadButton::Down);
+    CHECK(in.race_pad(0).down(PadButton::Square)); // modern race brake
+    direction(SDL_SCANCODE_W, PadButton::Up);
+    CHECK(in.race_pad(0).down(PadButton::Cross)); // accelerator
+    direction(SDL_SCANCODE_A, PadButton::Left);
+    direction(SDL_SCANCODE_D, PadButton::Right);
+    press(SDL_SCANCODE_RETURN); // an unused default can still get us back into Settings
+    CHECK(in.menu_pad().down(PadButton::Cross) && !in.pad(0).down(PadButton::Cross));
+    in.reset_bindings(0);
+    press(SDL_SCANCODE_W);
+    CHECK(in.any_device_pad().down(PadButton::Cross) && !in.any_device_pad().down(PadButton::Up));
 }
 
 // [input] background: off by default, read and saved. With the game's window unfocused a
@@ -2379,7 +2366,7 @@ TEST(touch_placement_moves_and_resizes) {
     TouchConfig cfg;
     TouchControls def = driving(cfg);
     const TouchRect gas0 = def.group_bounds("drive.gas");
-    // The gas pedal 60 units in from the left edge, 80 up from the bottom, half again as big.
+    // The gas pedal 60 units in from the left edge, 120 up from the bottom, half again as big.
     cfg.set_placement("drive.gas", TouchPlacement::parse("left 60 bottom 120 size 1.5"));
     TouchControls t = driving(cfg);
     const TouchRect gas = t.group_bounds("drive.gas");
