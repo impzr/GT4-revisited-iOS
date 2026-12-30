@@ -385,9 +385,47 @@ folder =                 ; empty: the data folder (Android: a picked folder's co
 start = game             ; game | hub
 ```
 
+## RetroAchievements
+
+Select **RetroAchievements** on the home menu and sign in. You can also
+open **Settings → Disc & saves → RetroAchievements → Casual Mode**.
+Open the same page to see each achievement's description and progress.
+Use the first row to switch between **All**, **Locked** and **Unlocked**.
+Hardcore and leaderboard submissions are disabled.
+
+Use a US or European Gran Turismo 4 disc or
+[Spec II 1.10](https://retroachievements.org/game/30930/hashes), which
+has its own set. Prologue and the unmodified Online Public Test are unsupported.
+RetroAchievements checks your [disc hash](https://retroachievements.org/game/20580/hashes)
+and supplies the current set and your previous unlocks. Wait for the unlocked
+count before starting a challenge. Live play counts once the set has loaded.
+Built-in modes such as Family Cup and Spec II's Event Synthesizer use the
+usual achievement rules. Races added by mods, replays and demonstrations
+do not earn race achievements. Loading a save does not replay past wins.
+
+**Custom campaigns turn off RetroAchievements for the entire session.**
+This includes original events, licenses, the creator's **Test campaign**
+and suspended races you resume. You stay signed in. Return to **Original
+GT Mode** and wait for the set to load to earn achievements again. You can
+leave your campaign mods installed.
+
+Signing in shares game activity and unlocks with RetroAchievements.
+**Remember me** saves your username and a login token on this device.
+Your password is never saved. Use **Sign out** before sharing a desktop
+profile or portable installation. If the connection drops, keep the game
+open until pending unlocks sync. RetroAchievements may show an
+[Unknown Emulator warning](https://docs.retroachievements.org/general/recomps-and-decomps#registering-your-user-agent)
+until it recognizes this app's name.
+
+Report problems specific to GT4 Revisited on the
+[project issue tracker](https://github.com/matt-pulsipher/GT4-revisited/issues).
+Include your disc region, game version and the name of the achievement.
+Keep login files and account details private.
+
 ## GT Mode campaigns
 
 A campaign replaces the events, progression, rewards and dealer stock in one GT Mode career.
+RetroAchievements is off while you play or test a custom campaign.
 Install its ZIP from **Mods**, enable the packs it needs and open the disc the author lists.
 **Saved games → New game** shows each campaign's details. Choose **Start new game** for a new
 slot. Select a saved game to return to its campaign. **Play** and startup return to the career
@@ -420,6 +458,216 @@ compatibility and the rules for sharing.
 
 ## Mods
 
+### Installed mod settings
+
+In **Settings → Mods**, open an installed mod and choose **Mod settings**.
+Use the mod name to open its details. The status switch still turns it on or off.
+With a compatible mod highlighted, **L2** (keyboard **Z**) opens the same editor
+directly. This works offline for local ZIPs, copied folders and RecompLauncher
+installs. It does not require a GameBanana listing or change launcher records.
+
+Status and script approval apply to this disc. Priority and mod options apply to all discs in
+this profile. Use left/right to adjust the selected value. Open a dropdown
+to choose one option. Switches are independent. Tap or drag a slider, use
+minus and plus, or select the number to enter an exact value.
+
+Gold values with dots differ from the defaults, even after saving. Highlight
+a setting and press **L2** (keyboard **Z**) to restore just that value.
+For pointer input, use **Default** on the number keyboard, **Reset to default**
+in the dropdown, or flip the switch back.
+
+**Reset all to defaults** (Square or **S**) asks for confirmation with **Cancel**
+selected. Cancel or Back keeps your edits. Confirming resets priority and all
+options for this mod in the draft. Status and script approval stay as selected. **Save changes**
+(Start) applies the draft. **Cancel** in the editor discards it. Both return
+to the previous page. The game writes priority and option values to the mod's
+`mod.ini`. An external installer may replace this file.
+
+GameBanana updates keep your adjustments and refresh the defaults from the new
+package. For priority and legacy shader parameters, the game remembers the
+values in the current `mod.ini` before your first edit. An external change to
+that file starts a new baseline. Earlier values cannot be recovered this way.
+
+### Author-defined settings
+
+Any mod can declare controls in `mod.ini`. A setting takes effect when a
+content rule, shader, Lua script or native loader uses it. For a working shader example,
+see [Film Finish](../engine/gt3r/examples/mods/film_finish). Install its whole folder to try it.
+
+```ini
+[settings.badges]
+type = toggle
+label = Door badges
+description = Show sponsor badges on the doors.
+default = on
+
+[settings.style]
+type = choice
+label = Paint style
+options = Classic, Modern, Race
+default = Classic
+
+[settings.glow]
+type = slider
+label = Glow intensity
+min = 0
+max = 1
+step = 0.05
+default = 0.65
+shader = glowAmount
+
+[settings.requires]
+files/graphics/badges.bin = badges:on
+cars/classic.ini = style:Classic
+cars/modern.ini = style:Modern
+cars/race.ini = style:Race
+```
+
+- Use a stable section ID after `settings.` with 1–48 letters (A–Z, a–z),
+  digits, hyphens or underscores. Reserve `requires` for content rules. Each mod can have up to 32 settings. Give each a
+  `type` and a `default`. Optional `label` and `description` allow 80 and
+  320 UTF-8 bytes respectively. Keep them on one line. Semicolons and hash
+  signs start comments.
+- A `toggle` takes `on` or `off`. A `choice` selects one of 2–16 distinct,
+  comma-separated names, each up to 48 bytes. Keep names stable across releases.
+  The menu reserves `Reset to default`. Use independent toggles for options
+  that can be combined.
+- A `slider` needs a minimum, maximum and positive step. Use a step of at
+  least 0.000001 that divides the range into 1–10,000 equal intervals.
+  The default must fall on a step. Numeric limits are −1 billion to 1 billion.
+- Omit `value` when publishing. The game writes it into the setting's section
+  on edit. It leaves the declared default intact. In-game updates carry forward
+  nondefault values by ID when the type and value are still valid. An incompatible
+  update stops before replacement. Reset that setting and save, or back up the
+  mod before replacing it yourself.
+- Optional `[settings.requires]` rules match exact, case-sensitive paths from
+  the mod root with forward slashes. The example paths are illustrative.
+  Each listed file loads only when its setting matches the stated value.
+  Multiple rules for a path must all match. Rules filter files already supported
+  by the game under `files/`, `cars/`, `makers/`, `courses/`, `events/`,
+  `liveries/`, `wheels/`, `textures/`, `replacements/` or `shaders/`.
+  They cannot open new paths or run commands. Restart the game if the content
+  was already loaded.
+- An optional `shader` names a parameter for the mod's shader passes. Switches
+  supply 0 or 1, choices supply their zero-based index and sliders supply their
+  number. Keep the option order aligned with the shader. The limit of 16
+  parameters includes existing `[shader.parameters]` entries. Use unique names.
+  Existing shader packages can keep their parameters, values and comments.
+- The earlier `[setting.id]` spelling remains readable. Declare each ID only
+  once. Use `[settings.id]` in new packages. An omitted toggle default means
+  off and an omitted slider step means 1.
+
+### Reading settings in Lua
+
+An approved script receives its own table named `settings`. Toggles are Lua
+booleans, sliders are numbers (integers for whole values) and choices are
+strings containing the selected name. Use the stable key, even if the label
+changes. For the declarations above, the script reads three values.
+
+```lua
+local show_badges = settings.badges
+local race_paint = settings.style == "Race"
+local glow = settings.glow
+```
+
+Use `settings["show-rpm"]` for a key containing a hyphen. Writing to the
+table changes only that script's copy. Save through Mod settings to change
+the profile. The game reloads the overlay when its settings change.
+Priority, raw shader parameters, approval and other mods' values stay private.
+An option with a `shader` binding can feed both Lua and the shader.
+See [Shift Gauge](../engine/gt3r/examples/mods/shift_gauge) and the
+[Lua overlay guide](../engine/gt3r/docs/OVERLAYS.md).
+
+### GameBanana mods
+
+Open **Settings → Mods → Browse Mods** to load the
+[GT4 Revisited catalog](https://gamebanana.com/games/26837). The game makes no
+GameBanana requests at startup. The catalog excludes rated content. Use **Sort**
+for popular, new or recently updated submissions.
+
+Select a category on the left to filter the cards. A parent category includes
+its subcategories. The numbers count visible mods before search. A zero means
+the category is available for new submissions. **Refresh** loads the latest
+categories and mods for this game. If the category list is unavailable, you
+can still browse categories found in the mod listings.
+
+Use the search field or press Square to search the current category by title
+or author. **Clear** removes the search. With a controller, press Left from the
+first column for categories and Right to enter the results. Use L1 and R1 to
+change pages or select **Previous** and **Next**. Select a card for screenshots,
+files, credits and notes. Press Right to scroll the description and Left to
+return to the files, or swipe either pane.
+
+Pick the ZIP for your disc and game version. **Download & review** checks the
+current scan, downloads to temporary storage and previews the destination under
+`mods/`. Review the folders before confirming. Back cancels the operation.
+Pending scans, unsupported formats and unsafe archives cannot be installed here.
+**Open on GameBanana** opens the author's submission in your usual browser.
+A clean scan cannot guarantee that a mod will work. Back up saves before testing.
+
+After installation, select **Mod settings** on the submission. For a single
+mod, you can also use **Settings** on the card or press **L2** (keyboard **Z**).
+For a bundle, open the submission and choose a folder. Opening settings keeps
+the current status. **R2** (keyboard **C**) on the card or settings row switches
+the mod on or off immediately. For a standalone Lua mod, R2 opens settings
+so you can review its permissions. A pack's status switch never grants script access.
+
+This opens the [installed mod editor](#installed-mod-settings). The browser
+also checks that the installation still matches its record. Manage external
+or edited folders in **Mods**.
+
+Return to **Mods** to reorder or remove a mod. ZIP import
+and local management work offline. To look for newer files, choose **Check for
+updates**, open the submission and review the new file. Check its description
+before changing variants. The game keeps the existing folder for single-mod
+updates, preserving per-disc preferences, priority and compatible mod settings.
+If the contents changed locally or an update changes the package layout, back up
+your edits and resolve the conflict before reinstalling.
+
+Authors can expose numeric shader controls with `[shader.parameters]` in
+`mod.ini`. An inline comment after a semicolon explains the selected value.
+For example, `strength = 0.5  ; 0 for no effect, 1 for full strength`.
+The game reads up to 16 parameters. The browser does not run setup scripts.
+
+#### Using RecompLauncher
+
+RecompLauncher uses its folder loader and the same `{data}/mods` directory as
+the game in the selected profile. The launcher sets `RECOMPLAUNCHER_DATA`.
+With `RECOMPLAUNCHER=1` the launcher manages game updates and Browse Mods remains
+available. Standalone profiles use the regular game data folder. Developer data
+directory overrides take precedence, so clear them when testing launcher profiles.
+
+Use one installer per submission. The game records its installs separately in
+`gamebanana/26837/<submission>.json` under the profile. It checks recorded
+folders against disk before updating. A launcher install can have the submission
+title and a suffix such as `(2)` instead of the ZIP name. A matching title is a
+possible conflict, never proof of ownership. Reopen Mods after external changes.
+Update or remove external copies in the installer that created them. The game
+doesn't change launcher records. RecompLauncher can create a second copy after
+an in-game install. Disable duplicates, back up edits and remove the extra copy
+through its original installer before switching.
+
+#### Publishing a compatible ZIP
+
+Publish a **Mod** under [GT4 Revisited (game 26837)](https://gamebanana.com/games/26837).
+Choose a category, credit contributors and include screenshots, tested discs,
+requirements and a version. Keep the submission and folder stable across
+releases. Add release notes, describe each alternative file and wait for
+GameBanana's file analysis and antivirus scan to finish. Test each title separately
+before offering a shader for another game.
+
+For both installers use one top-level folder, for example
+`my_effect/mod.ini` and `my_effect/shaders/effect.glsl`. Keep the readme inside
+that folder. The launcher can strip one enclosing directory. The in-game importer
+also accepts supported manifestless layouts, and may derive the folder from the
+ZIP basename. Keep that basename stable. Use a separate ZIP per variant. Avoid
+executables, native plug-ins, links, absolute paths and external folder references.
+The browser limits downloads to 512 MiB, expanded contents to 2 GiB and archives
+to 30,000 entries. Very large individual files or extreme compression can also
+prevent installation.
+
+### Local installation
+
 Mods live in `mods/` in the data folder. Choose *Install mod* and select a ZIP file, or drop the ZIP
 on an app menu. Enable or disable each mod separately for each disc. If two mods replace the same file,
 the one higher in the list wins. *Move up* and *Move down* change its `priority`.
@@ -436,7 +684,7 @@ race display picture drawn larger than the original takes the original's place o
 below.
 
 **Race display mods** start off. Install the ZIP, open the mod in *Settings → Mods* and turn on
-the feature you want. For *TV Timing* and radar, choose *Show during races*. *Engine Curve Peaks*
+the feature you want in *Mod settings*. Choose *Save changes*. For *TV Timing* and radar, choose *Show during races*. *Engine Curve Peaks*
 uses *Show on Engine Curve* on the car database’s Power tab and in the enlarged graph in car settings. A pack with other content also has a *Status* switch.
 You can use its cars or events while leaving the optional feature off.
 
@@ -453,7 +701,7 @@ with a running simulation. Turning it off leaves the original underbody sparks i
 
 These features run code from the mod. Only turn them on if you trust the author. If the code or
 the requested permissions change, review the mod again. Its settings and errors are on its own page.
-The [shared guide](https://github.com/matt-pulsipher/GT3-revisited/blob/5cb1aa2849ba3a0aa9a39f16e506f3ac19759d9c/docs/OVERLAYS.md) includes the API and examples for radar, lap delta, Engine Curve peaks, cameras and particle effects.
+The [shared guide](../engine/gt3r/docs/OVERLAYS.md) includes the API and examples for radar, lap delta, Engine Curve peaks, cameras and particle effects.
 
 **Liveries** are folders `liveries/<name>/` in a mod: a `livery.ini` (`[livery]` with `name`, `author`, `model` the car's
 label, a mod car's too, `paint` the car's paint it goes over, 0 for its first) and pictures named as a texture pack's, by the
@@ -462,13 +710,23 @@ textures of the car's body in that paint (*Save the game's textures* writes them
 on its body car's model takes that model's names; one with a body of its own, its `.glb`'s images' (written under
 `mods/<label>/`, in any of its paints). A
 picture's transparency is how much of the paint shows through. A car's liveries follow its own paints in every list of
-its colors (Arcade's color page, the online lobby, Quick Race, the event creator), and the car wears one in races, the lobby's picture and
+its colors (Arcade's color page, Gran Turismo mode's dealers, which sell the car in one, the online lobby, Quick Race, the event
+creator), and the player's car and its opponents wear one in races (an opponent whose paint the race chooses draws among its paints and liveries), the lobby's picture and
 the menus' showroom; its farther levels of detail take the livery from the nearest. A **color** is a `livery.ini` (or a
 `liveries/<name>.ini`) with `color = #RRGGBB` and no pictures, and `finish = N` the car's paint whose finish it takes (none:
 the paint nearest in color); it is that paint with its main color (the one most of the paint is, on a paint of two colors)
 changed to the new one, shading and highlights kept. A livery with a `color` wears that color under its pictures. Online,
 the others get the livery from you (Settings > Disc & saves > *Other players' liveries*: *Download*, *Ask first* or *Off*; until it
 is there, or with *Off*, they see the livery's paint); a color needs no download: the others see it at once.
+
+In Gran Turismo mode, a garage car keeps its livery by mod and folder name. Installing another livery
+won't change the car. With the mod off, the car uses its factory paint. Save again if you like. The livery
+returns when you re-enable the same mod. A livery beyond the menu's 127 paint limit also uses the factory
+paint until it fits again.
+
+The original memory card files contain the factory paint. When moving a save between Revisited installations,
+copy the matching `<save>.modevents` file beside the save folder too. Campaign saves keep this information
+in their campaign companion file.
 
 **Shader mods** draw their own passes over the 3D picture (a color grade, a sharpen, a glow): `shaders/*.glsl` in a
 mod's folder, GLSL fragment shaders compiled when the game opens them, on every platform. `[shader] passes` in `mod.ini`
@@ -502,7 +760,8 @@ why one is not in the game, and what of its file this game does otherwise.
   over a number of laps (Grand Valley 300 km and Citta d'Aria's first rally race on the US disc), and the Sunday Cup
   elsewhere). Without a `picture`, the event's flyer is its base race's. There is no
   entry fee, as for the game's own events. `prize_cars`: one to four cars, each `label` or `label:paint`
-  (without a paint, a random one), given on the map's present page. One car is given as the game's own events' cars are:
+  (`paint`: its place in the car's list of colors, from 0, or the name of one of its paints or installed liveries, as in
+  `car:Stripes`, or the livery's folder, in any case; without a paint, or with a name the game does not have, a random one of its paints and liveries), given on the map's present page. One car is given as the game's own events' cars are:
   on every win of a championship, once for single races. Two to four go to Gran Turismo 3's roulette, which this game's
   own events don't have: it stops on one of them, the car you get, on every win of the championship or of an event of one
   race (a car named twice comes up twice as often). With Spec II's prize car randomizer on there is no roulette: that draw
@@ -659,8 +918,8 @@ aspiration = turbo           ; na | turbo | supercharger, as sold (below; the do
 boost_bar = 0.9              ; optional (turbo): its greatest boost, and boost_rpm = the engine speed it is reached at
 [drivetrain]
 drive = FR                   ; FF | FR | MR | RR | AWD; front_torque_pct for AWD
-gears = 3.2 2.1 1.5 1.15 0.92 0.78   ; up to 11
-final_drive = 4.1            ; and reverse
+gears = 3.2 2.1 1.5 1.15 0.92 0.78   ; up to 11 (as sold; a racing donor's automatic setting moves them from there)
+final_drive = 4.1            ; and reverse (only a racing gearbox, the donor's or [raw.GEAR] 0x22 = 3 with 0x25 = 1, lets it be set)
 [tires]
 front = 225/40R18            ; rear = ..., or size = ... for both; width and aspect in fives
 grip_pct = 105               ; its tires as sold
@@ -1134,6 +1393,11 @@ When a key is missing from `[menu]`, the game also looks for `category`, `short_
 in `[course]` and for `photo`, `thumb`, `map` and `logo` in `[pictures]`. The categories `circuit` and `road`
 mean `world` and `original` respectively.
 
+Online battle includes the course's menu details and referenced PNGs in the download.
+Keep the pictures inside the mod folder, at most 2048 pixels per side and 4 MiB each.
+The game rewrites picture paths for the downloaded copy. Players on older builds may need
+to update to join a race on a course with these settings.
+
 A course `r_<label>` of a mod is the reverse of its course `<label>`, as the disc's.
 A mod course's records (best laps, B-spec marks) are kept beside the save in `<save>.modcourses`; the save itself holds only the disc's courses.
 
@@ -1244,8 +1508,9 @@ A link such as `gt4r://join/ABCD-2345` (opened from a browser, a chat or a web p
 code* does, starting the game when it is not running; `?server=relay.example.org:7650` after it joins through that relay
 server, and when it is not your own the game shows its name and asks first. The game registers the link for you each time it starts on Windows, Linux and macOS.
 
-Copies of two versions of the game may not meet: the page says which must be updated. The lobby's choices are kept in
-`config.ini`:
+Players joining by code need the same major and minor version. For example, 0.5 and 0.4 players
+cannot race together. For LAN or direct connections, use the same patch version too. The lobby
+shows who needs to update and keeps your choices in `config.ini`.
 
 ```
 [online]

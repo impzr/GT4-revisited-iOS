@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT4Revisited VERSION 0.4.1 LANGUAGES C CXX)
+project(GT4Revisited VERSION 0.5.0 LANGUAGES C CXX)
 
 # GT4 Revisited: a reimplementation of the Gran Turismo 4 engine on GT3 Revisited's engine.
 # No game data is part of this project; everything is read at runtime from the user's own
@@ -41,6 +41,7 @@ if(APPLE)
 endif()
 # SDL3, zlib and libchdr, found or fetched the way GT3 Revisited does (iOS: always SDL built from source).
 include(${GT3R_DIR}/cmake/Dependencies.cmake)
+include(${GT3R_DIR}/cmake/RetroAchievements.cmake)
 
 # ccache cannot safely reuse these precompiled headers with its default checks.
 # Keep upstream defaults for uncached builds, including release packages.
@@ -82,7 +83,9 @@ endif()
 file(GLOB_RECURSE GT3R_ENGINE_SOURCES CONFIGURE_DEPENDS ${GT3R_DIR}/src/*.cpp)
 list(FILTER GT3R_ENGINE_SOURCES EXCLUDE REGEX "/src/app/")
 add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
+gt3r_add_achievements(gt3r_engine)
 target_include_directories(gt3r_engine PUBLIC ${GT3R_DIR}/src)
+gt3r_enable_gamebanana(gt3r_engine)
 target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static PRIVATE gt3r_lua)
 if(TARGET gt3r_shader_mods)
   target_link_libraries(gt3r_engine PUBLIC gt3r_shader_mods) # shader mods (the engine's cmake/Dependencies.cmake)
@@ -176,9 +179,10 @@ add_library(gt4r_app_icon STATIC ${GT4R_APP_ICON_SRC})
 # Its UI toolkit (src/app there is the GT3 game's executable; these files are the
 # game-independent part), and the online lobby without a game (its side is app/screen_online.cpp).
 set(GT3R_MENU_SOURCES
+    ${GT3R_DIR}/src/app/achievements_ui.cpp
     ${GT3R_DIR}/src/app/ui.cpp ${GT3R_DIR}/src/app/ui_font.cpp ${GT3R_DIR}/src/app/button_prompts.cpp
     ${GT3R_DIR}/src/app/landscape.cpp ${GT3R_DIR}/src/app/text_keyboard.cpp)
-set(GT3R_UI_SOURCES ${GT3R_MENU_SOURCES}
+set(GT3R_UI_SOURCES ${GT3R_MENU_SOURCES} ${GT3R_DIR}/src/app/mod_browser.cpp ${GT3R_DIR}/src/app/mod_settings_editor.cpp
     ${GT3R_DIR}/src/app/overlay_draw.cpp
     ${GT3R_DIR}/src/app/launcher.cpp ${GT3R_DIR}/src/app/vehicle_catalog.cpp
     ${GT3R_DIR}/src/app/screen_touch_overlay.cpp # (and the on-screen controls of phones and tablets)
