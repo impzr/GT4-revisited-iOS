@@ -572,9 +572,10 @@ and leaves them unsorted; anything else blends them normally (ALPHA 0x44) after 
 
 Ours: on the courses whose divisors are over 1 (`CourseScene::smoke_division`), the engine's off-screen particles
 (`View3D::DrawOptions::offscreen_particles`) at a quarter of the view's width and height, in every view, with Settings > Display's
-Tire smoke quality at Reduced (Automatic: on phones and tablets): less work for the GPU while the smoke covers the screen, where
-the disc's division is 2. At Full, on desktops by default, and on every other course, the smoke is drawn straight into the view. The
-puffs' blend is +0x918's in every view and at either size (`course::smoke_blend`, passed to the shared engine's `TyreSmoke` as
+Tire smoke quality at Reduced. The disc's division is 2. The smaller picture can save GPU work in dense spray but requires an
+extra depth pass. Automatic uses Full unless the device benchmark recommends Reduced. At Full and on every other course,
+the smoke is drawn straight into the view.
+The puffs' blend is +0x918's in every view and at either size (`course::smoke_blend`, passed to the shared engine's `TyreSmoke` as
 `LoadOptions::blend`): added weighted by their alpha on `tsukuba_wet`, blended normally on `ss_gion` and every other course,
 through the ground-line split as in the straight draw.
 
@@ -968,8 +969,8 @@ when its gain and size are over 0 and it is further than 1 m, in its colour x at
 or I), depth-tested; a bar lamp only the halo, drawn through the 2 x 2 matrix with columns H (x, y) and H b / |x| (-y, x) of
 its projected axis x (scaled (a - b) + b / |x|), as Gran Turismo 3's. The glows are depth-tested at full visibility in the
 several-view draw (race +0xA30) and weighed by the occlusion queries otherwise. Here the occlusion box is a grid of rays
-against the scenery and the bodies of the cars the view draws (`CarVisual::occluder`: the body's opaque triangles at its
-nearest level), so a car hides the lamps behind it. ❓ The engine draws the bar halo as an ellipse
+against the scenery and the cars the view draws (`CarVisual::occluder`: the body's opaque triangles at its nearest level and
+each wheel a closed cylinder where it stands), so a car hides the lamps behind it. ❓ The engine draws the bar halo as an ellipse
 along the screen's axes (its own note), not turned with the lamp's axis. See "The picture's scale" for their strength.
 
 ## Cones and boards: `GDGT` (slot 47) and the road's gadget records
@@ -1099,6 +1100,10 @@ Code: `runway.*`. All 110 roads read (`gt4tool runway-survey`). Offsets from the
   road query interpolates them across the triangle (1 and 1 in the open, 0 under a roof). They scale the lights of a car on
   it ("The light on a car" above) and the shadow the light throws. 0x38E7F8; `Runway::light_at`, `race/car_light.*`. (Here: at
   the car's place; the program's value for a car with a driver's record ❓ a stored one.)
+- On dry daytime courses, Full lighting also uses the sun byte for the extra road highlight. `CourseScene::apply_road_sun`
+  builds the shared engine's height-checked map on the first eligible view. Desktop and mobile builds allow 128 MiB and 8192
+  texels per side, enough for one metre per texel at the Nürburgring. Larger custom circuits can use up to four
+  metres per texel to fit. The track colours already include the scenery shadows.
 - **The lamps of the night's courses** (lasvegas, paris_rally, route5, route5_club and their reverses, ss_fremont,
   ss_shibuya: +0x40 u16 lamps, +0x68 -> 0x20 bytes each: u32 kind (a car-light record of Env0, 0xD0 + 0x80 x kind), f32 x3 its
   axis, f32 x3 its place, f32 1 (0: the place is a direction)). A vertex's +0x0C (s16, >= 0) is where its list begins in the

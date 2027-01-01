@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT4Revisited VERSION 0.5.0 LANGUAGES C CXX)
+project(GT4Revisited VERSION 0.5.1 LANGUAGES C CXX)
 
 # GT4 Revisited: a reimplementation of the Gran Turismo 4 engine on GT3 Revisited's engine.
 # No game data is part of this project; everything is read at runtime from the user's own
@@ -86,7 +86,7 @@ add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
 gt3r_add_achievements(gt3r_engine)
 target_include_directories(gt3r_engine PUBLIC ${GT3R_DIR}/src)
 gt3r_enable_gamebanana(gt3r_engine)
-target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static PRIVATE gt3r_lua)
+target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static PRIVATE gt3r_lua gt3r_course_deflate)
 if(TARGET gt3r_shader_mods)
   target_link_libraries(gt3r_engine PUBLIC gt3r_shader_mods) # shader mods (the engine's cmake/Dependencies.cmake)
 endif()
@@ -218,7 +218,7 @@ file(GLOB_RECURSE GT4R_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/
 list(FILTER GT4R_ENGINE_SOURCES EXCLUDE REGEX "/src/gt4r/app/")
 add_library(gt4r_engine STATIC ${GT4R_ENGINE_SOURCES})
 target_include_directories(gt4r_engine PUBLIC src)
-target_link_libraries(gt4r_engine PUBLIC gt3r_engine PRIVATE speexdec)
+target_link_libraries(gt4r_engine PUBLIC gt3r_engine PRIVATE speexdec gt3r_lua)
 if(IOS)
   set_target_properties(gt4r_engine PROPERTIES STATIC_LIBRARY_OPTIONS "${GT3R_LIBTOOL_QUIET}")
 endif()
@@ -281,7 +281,7 @@ if(GT4R_BUILD_TESTS AND NOT IOS)
   add_executable(gt4r_tests ${GT4R_TEST_SOURCES} $<TARGET_OBJECTS:gt4r_checks> $<TARGET_OBJECTS:gt4r_test_ui>)
   target_include_directories(gt4r_tests PRIVATE ${GT3R_DIR}/tools/diffharness ${CMAKE_SOURCE_DIR}/tools/gt4diff)
   target_link_libraries(gt4r_tests PRIVATE gt4r_engine gt3r_ui_fonts ${CMAKE_DL_LIBS})
-  set_property(SOURCE tests/test_app_identity.cpp tests/test_race_particles.cpp APPEND PROPERTY COMPILE_DEFINITIONS GT4R_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  set_property(SOURCE tests/test_app_identity.cpp tests/test_race_particles.cpp tests/test_lua_menu.cpp APPEND PROPERTY COMPILE_DEFINITIONS GT4R_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   add_test(NAME unit COMMAND gt4r_tests -j auto) # (in a process per processor: tests/test_main.cpp)
 endif()
 
