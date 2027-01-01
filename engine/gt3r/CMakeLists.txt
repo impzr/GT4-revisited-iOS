@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GT3Revisited VERSION 0.12.0 LANGUAGES C CXX)
+project(GT3Revisited VERSION 0.12.1 LANGUAGES C CXX)
 
 # GT3 Revisited: an open reimplementation of the Gran Turismo 3 engine.
 # No game data is part of this project; everything is read at runtime from
@@ -78,7 +78,7 @@ add_library(gt3r_engine STATIC ${GT3R_ENGINE_SOURCES})
 gt3r_add_achievements(gt3r_engine)
 target_include_directories(gt3r_engine PUBLIC src)
 gt3r_enable_gamebanana(gt3r_engine)
-target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static PRIVATE gt3r_lua)
+target_link_libraries(gt3r_engine PUBLIC SDL3::SDL3 ZLIB::ZLIB libzstd_static chdr-static PRIVATE gt3r_lua gt3r_course_deflate)
 if(TARGET gt3r_shader_mods)
   target_link_libraries(gt3r_engine PUBLIC gt3r_shader_mods) # shader mods (cmake/Dependencies.cmake)
 endif()
@@ -313,7 +313,7 @@ if(GT3R_BUILD_TESTS AND NOT ANDROID AND NOT IOS)
   target_include_directories(gt3r_tests SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/stb)
   # Only tests that read fixtures need the checkout path in their cache key.
   set_property(SOURCE tests/test_blender_round_trip.cpp tests/test_chd_image.cpp tests/test_launcher.cpp
-                      tests/test_mod_cars.cpp tests/test_mod_shaders.cpp tests/test_overlay.cpp
+                      tests/test_mod_cars.cpp tests/test_mod_shaders.cpp tests/test_overlay.cpp tests/test_overlay_course.cpp
                APPEND PROPERTY COMPILE_DEFINITIONS GT3R_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   # (its shares in processes of their own, one per processor: tests/test_main.cpp)
   add_test(NAME unit COMMAND gt3r_tests -j auto)

@@ -6,6 +6,9 @@
 #include "app/screen_race_impl.h"
 #include "app/overlay_draw.h"
 #include "app/disc_text.h"
+#include "overlay/car_sheet.h"
+#include "race/course_sheet.h"
+#include "sim/exact/tick.h"
 
 #include <limits>
 #include "base/frame_clock.h"
@@ -387,7 +390,7 @@ void RaceScreen::plan_detail(const render::Vec3& eye, bool player, bool second, 
     if (player) add(0, car_visual_.get(), render_state_);
     if (second && field_ && field_->has_second()) add(1, car2_visual_ ? car2_visual_.get() : car_visual_.get(), render_state2_);
     for (int i = 0; f && i < f->opponents() && size_t(i) < opp_visuals_.size(); ++i)
-        if (i != hidden_opponent_) add(2 + size_t(i), opp_visuals_[size_t(i)].get(), opponent_view_state(i));
+        if (i != hidden_opponent_ && !pit_hidden_[size_t(i)]) add(2 + size_t(i), opp_visuals_[size_t(i)].get(), opponent_view_state(i));
     detail_plan_.share_models();
 }
 
@@ -395,6 +398,10 @@ void RaceScreen::plan_detail(const render::Vec3& eye, bool player, bool second, 
 void RaceScreen::collect_items(const render::Vec3& eye, const sim::Vec3& right, bool player,
                                bool second, const TyreSmoke::View& smoke_v, ItemsView view, int seat) {
     const bool mirror = view == ItemsView::Mirror || view == ItemsView::SplitMirror;
+    const int focus = camera_.replay_on_partner() && onboard_partner_ >= 0 ? onboard_partner_ - 1 : replay_focus_;
+    if (const RaceField* field = exact_field(); field && field->opponents() > 5)
+        pit_hidden_ = exact_hidden_pit_opponents(*field, focus);
+    else pit_hidden_.reset();
     using course::SceneryView;
     const SceneryView scenery = view == ItemsView::Split         ? SceneryView::Split
                                 : view == ItemsView::Mirror      ? SceneryView::Mirror
@@ -444,6 +451,7 @@ void RaceScreen::collect_items(const render::Vec3& eye, const sim::Vec3& right, 
         look.lamp = brake_lamps_.factor(slot); look.brake_now = brake_lamps_.now(slot);
         look.nearest = nearest(slot);
         set_car_lod(look, slot, view, seat);
+        look.shadow_road = track_ ? &track_->query() : nullptr;
         look.cast_shadow = !(passes && passes_frame_.shadow_maps);
         look.headlamp_pool = !(passes && passes_frame_.full);
         return look;
@@ -465,7 +473,7 @@ void RaceScreen::collect_items(const render::Vec3& eye, const sim::Vec3& right, 
     }
     if (const RaceField* f = exact_field()) // (the opponents on the course: a race's, a free practice's)
         for (int i = 0; i < f->opponents() && size_t(i) < opp_visuals_.size(); ++i)
-            if (opp_visuals_[size_t(i)] && i != hidden_opponent_)
+            if (opp_visuals_[size_t(i)] && i != hidden_opponent_ && !pit_hidden_[size_t(i)])
             {
                 sim::VehicleState os = opponent_view_state(i);
                 CarLook look = look_of(os, false, 2 + size_t(i));
@@ -488,6 +496,7 @@ void RaceScreen::collect_items(const render::Vec3& eye, const sim::Vec3& right, 
     auto add_ghost = [&](const sim::VehicleSetup& su) {
         size_t first = items_.size();
         CarLook ghost_look;
+        ghost_look.shadow_road = track_ ? &track_->query() : nullptr;
         ghost_look.instance = 1; // its own morph geometry (the car's is drawn this frame too)
         // Its wheels as any car's not followed by the camera (brake parts, glow, the rims' spinning image); not the
         // showroom rims' turned copies, whose MSAA samples the screen door below would cut into.
@@ -919,11 +928,35 @@ bool RaceScreen::overlay_view() const {
     return live_view() || (!online_ && (replaying_ || demo_replay()));
 }
 
+// The run's kind, targets and live marks for the overlays. (GT3's tests count no cones and it has no timed penalty.)
+overlay::Session RaceScreen::overlay_session() const {
+    overlay::Session s;
+    switch (hud_run()) {
+    case HudRun::Race:
+    case HudRun::Battle: s.kind = "race"; break;
+    case HudRun::License: s.kind = "license"; break;
+    case HudRun::FreePractice: s.kind = "practice"; break;
+    case HudRun::FreeRun:
+    case HudRun::TimeTrial: s.kind = race_laps_ > 0 ? "time_trial" : "free_run"; break; // (as solo_conductor)
+    case HudRun::MachineTime:
+    case HudRun::MachineSpeed: s.kind = "machine_test"; break;
+    }
+    if (!theater_demo_.empty()) s.kind = "unknown"; // (the theater's demonstration keeps only its event's code)
+    if (license_times_.valid())
+        for (size_t i = 0; i < 3; ++i)
+            if (license_times_.ms[i] > 0) s.targets[i] = license_times_.ms[i] / 1000.0;
+    // (a machine test's marks are its own, not the course's)
+    if (const size_t points = track_->split_points().size(); points && !machine_) s.sections = int(points) + 1;
+    s.wrong_way = live_view() && track_->wrong_way();
+    return s;
+}
+
 void RaceScreen::sample_overlay(App& app) {
     if (!app.overlays.broadcast(online_) || !overlay_view() || seeking_) return;
     if (reset_overlays_) {
         app.overlays.begin_race(app.data_dir());
         reset_overlays_ = false;
+        overlay_car_.reset(), overlay_course_.reset();
     }
     const RaceField* f = exact_field();
     if (!f) return;
@@ -940,6 +973,7 @@ void RaceScreen::sample_overlay(App& app) {
     r.elapsed = field_ ? field_->race_time() : race_time_;
     r.started = r.elapsed >= 0 && !rolling_runup() && tt_hold_ <= 0 && !flying_runup();
     r.elapsed = std::max(0., r.elapsed);
+    r.session = overlay_session();
     const auto* race = exact_race_of(*f);
     const auto order = f->standings();
     if (overlay_entries_.size() != size_t(f->opponents() + 1)) {
@@ -975,8 +1009,11 @@ void RaceScreen::sample_overlay(App& app) {
         e.best_lap = lap.best;
         // In runs with record keeping disabled the lap list is empty. The field still
         // times every crossing (including AI and the final lap) to the millisecond.
-        for (const auto& x : f->last_crossings())
-            if (x.car == i && x.crossing.line && x.crossing.split_ms > 0) e.last_lap = double(x.crossing.split_ms) * .001;
+        for (const auto& x : f->last_crossings()) {
+            if (x.car != i || x.crossing.split_ms <= 0) continue;
+            if (x.crossing.line) e.last_lap = double(x.crossing.split_ms) * .001;
+            else if (r.session.sections) e.section = x.crossing.point + 1, e.section_lap = x.crossing.lap + 1, e.section_time = double(x.crossing.split_ms) / 1000.0;
+        }
         const size_t slot = size_t(i + 1 + (i >= 0 && race && race->ghost_car() == 1));
         if (race && slot < race->flow().entries.size()) {
             const auto& laps = race->flow().entries[slot].laps.laps;
@@ -1031,6 +1068,7 @@ std::span<const overlay::Command> RaceScreen::prepare_overlays(App& app, Ui& ui,
     if (reset_overlays_) {
         app.overlays.begin_race(app.data_dir());
         reset_overlays_ = false;
+        overlay_car_.reset(), overlay_course_.reset();
     }
     auto vehicle = [](const sim::VehicleState& car, const sim::VehicleSetup& spec) {
         const auto forward = race::rotate(car.orientation, {0, 0, -1});
@@ -1051,13 +1089,30 @@ std::span<const overlay::Command> RaceScreen::prepare_overlays(App& app, Ui& ui,
     frame.player = vehicle(render_state_, vehicle_->setup());
     frame.player.id = 1;
     if (const RaceField* f = exact_field()) {
+        // The player's own car, always the one the frame's rpm and gear are read from.
+        const sim::exact::ExactRace* run = app.overlays.broadcast(online_) ? exact_race_of(*f) : nullptr;
+        const track::Track* track = track_->runtime();
+        if (run && track && !overlay_course_) overlay_course_ = race::course_sheet(*track, run->flow_inputs(), run->course().ai);
+        frame.course = overlay_course_;
+        const sim::exact::ExactRace* race = replaying_ ? nullptr : run;
+        if (race && !race->cars().empty()) {
+            const sim::exact::Car& c = race->cars()[0];
+            if (!overlay_car_)
+                overlay_car_ = overlay::car_sheet(c.p.e, c.p.d, c.p.mass.host(), [&](float w) {
+                    const sim::exact::F omega(w);
+                    return sim::exact::power_cap(c.p.e, sim::exact::lookup_bisect(c.p.e.torque, omega), omega).host();
+                });
+            frame.car = overlay_car_;
+            overlay::car_lamps(frame, c);
+            if (overlay_car_->turbo) frame.boost = d.boost;
+        }
         for (int i = 0; i < f->opponents(); ++i) {
             if (online_ && f->opponent_retired(i)) continue;
             frame.opponents.push_back(vehicle(opponent_view_state(i), f->opponent_setup(i)));
             frame.opponents.back().id = i + 2;
         }
     }
-    const auto commands = app.overlays.draw(frame);
+    const auto commands = app.overlays.draw(frame, &overlay_sounds_);
     if (const overlay::Cut cut = app.overlays.cut(); cut.id && can_direct_overlay()) {
         overlay_follow_ = true;
         if (field_) follow(cut.id - 1, -1, 1);
@@ -1552,6 +1607,12 @@ void RaceScreen::render_drive(App& app, Ui& ui) {
 size_t RaceScreen::add_wet_road(const render::Vec3& eye, const render::Mat4& view, const render::Mat4& proj,
                                 const render::Frustum& fr, const render::DrawOptions& o) {
     wet_items_.clear();
+    std::vector<render::DrawItem> frame;
+    if (!wet_.mask_visible(view, proj, eye)) { // no wet road in view: nothing shows of the buffer
+        wet_.add_frame_items(frame, view, fr, nullptr);
+        items_.insert(items_.begin() + std::ptrdiff_t(scenery_items_), frame.begin(), frame.end());
+        return frame.size();
+    }
     std::vector<WetRoad::Car> cars;
     CarLook mirrored;
     mirrored.nearest = all_nearest_;
@@ -1568,16 +1629,21 @@ size_t RaceScreen::add_wet_road(const render::Vec3& eye, const render::Mat4& vie
         add(car2_visual_ ? car2_visual_.get() : car_visual_.get(), render_state2_, field_->second_setup(), 1);
     if (const RaceField* f = exact_field())
         for (int i = 0; i < f->opponents() && size_t(i) < opp_visuals_.size(); ++i)
-            if (opp_visuals_[size_t(i)])
+            if (opp_visuals_[size_t(i)] && !pit_hidden_[size_t(i)])
                 add(opp_visuals_[size_t(i)].get(), opponent_view_state(i),
                     f->opponent_setup(i), 2 + size_t(i));
     wet_.add_buffer_items(wet_items_, view, eye, cars);
     SDL_GPUTexture* t = wet_.render(*view_, view, proj, eye, wet_items_, o);
     // GT3 composites it after the scenery, before the cars and their shadows (presentation §K, §I7).
-    std::vector<render::DrawItem> frame;
     wet_.add_frame_items(frame, view, fr, t);
     items_.insert(items_.begin() + std::ptrdiff_t(scenery_items_), frame.begin(), frame.end());
     return frame.size();
+}
+
+bool RaceScreen::night_for_passes() const {
+    const SunParams& e = sun_.params();
+    return race::night_course(lamps_.count(), car_lamps_.active() || point_lights_.active(), e.enabled,
+                              e.light_diffuse.data(), e.light_ambient.data());
 }
 
 void RaceScreen::decide_passes(App& app, bool flat_view) {
@@ -1590,10 +1656,7 @@ void RaceScreen::decide_passes(App& app, bool flat_view) {
     p.full = passes_.full();
     p.spray = passes_.volumetric_spray && vol_spray_.loaded();
     p.cars = p.full || p.spray;
-    // GT3's courses at night: the cars' lamps lit (Env0), or the course's point lights.
-    const SunParams& e = sun_.params();
-    p.night = race::night_course(lamps_.count(), car_lamps_.active() || point_lights_.active(), e.enabled,
-                                 e.light_diffuse.data(), e.light_ambient.data());
+    p.night = night_for_passes();
     p.shadow_maps = p.full && !p.night && shadows_on_ && shadow_params().enabled;
 }
 
@@ -1614,6 +1677,11 @@ void RaceScreen::apply_passes(render::DrawOptions& o, const render::Vec3& focus,
     passes_.apply(c);
     c.tier4 = p.spray;
     c.night_course = p.night;
+    if (p.full && !p.night && road_sun_.gpu()) {
+        c.road_sun = road_sun_.gpu();
+        c.road_sun_x = road_sun_x_;
+        c.road_sun_z = road_sun_z_;
+    }
     c.on_board = on_board;
     // The replays' depth of field (apply_depth_of_field) drawn by the passes' bokeh one with Full.
     c.bokeh_dof = p.full && o.dof.on;
@@ -1645,7 +1713,8 @@ void RaceScreen::apply_passes(render::DrawOptions& o, const render::Vec3& focus,
             car(car2_visual_ ? car2_visual_.get() : car_visual_.get(), render_state2_, field_->second_setup(), 1, false);
         if (const RaceField* f = exact_field())
             for (int i = 0; i < f->opponents() && size_t(i) < opp_visuals_.size(); ++i)
-                car(opp_visuals_[size_t(i)].get(), opponent_view_state(i), f->opponent_setup(i), 2 + size_t(i), i == hidden_opponent);
+                if (!pit_hidden_[size_t(i)])
+                    car(opp_visuals_[size_t(i)].get(), opponent_view_state(i), f->opponent_setup(i), 2 + size_t(i), i == hidden_opponent);
         if (!world_lamps_ready_) lamps_.collect_world_lamps(world_lamps_), world_lamps_ready_ = true;
         race::add_course_lights(cinema_lights_, world_lamps_, focus, near_lamps_);
         c.lights = &cinema_lights_;
@@ -1675,7 +1744,7 @@ RaceScreen::GlowCars RaceScreen::glow_cars(bool player, bool second, int hidden_
         add(car2_visual_ ? car2_visual_.get() : car_visual_.get(), render_state2_, field_->second_setup(), 1);
     if (f)
         for (int i = 0; i < f->opponents() && size_t(i) < opp_visuals_.size(); ++i)
-            if (opp_visuals_[size_t(i)] && i != hidden_opponent)
+            if (opp_visuals_[size_t(i)] && i != hidden_opponent && !pit_hidden_[size_t(i)])
                 add(opp_visuals_[size_t(i)].get(), opponent_view_state(i),
                     f->opponent_setup(i), 2 + size_t(i));
     return out;

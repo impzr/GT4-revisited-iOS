@@ -83,7 +83,7 @@ Bytes read_local(const std::string& root, const std::string& path, size_t limit)
     if (!file || !file->size()) throw FormatError("a course file is missing or empty");
     if (file->size() > limit) {
         const std::string cap = limit < (1u << 20) ? std::to_string(limit >> 10) + " KiB" : std::to_string(limit >> 20) + " MiB";
-        throw FormatError("a course file exceeds " + cap);
+        throw FormatError(path.substr(root.size() + 1) + " exceeds " + cap + " (" + std::to_string(file->size()) + " bytes)");
     }
     return file->read_at(0, size_t(file->size()));
 }
@@ -92,7 +92,7 @@ Bytes picture(ByteSpan data) {
     const auto size = png_size(data);
     if (!size || size->first > kPictureSize || size->second > kPictureSize) throw FormatError("invalid course picture");
     const PngImage p = decode_png(data, kPictureSize);
-    return encode_png(p.width, p.height, p.rgba);
+    return encode_course_png(p.width, p.height, p.rgba);
 }
 
 // Each file is length-prefixed, in the order its reference appears in the recipe. No archive
@@ -103,9 +103,11 @@ ByteSpan field(net::Reader& r, size_t limit, bool optional = false) {
     return r.bytes(n);
 }
 
-void check_package_size(size_t bytes) {
-    if (bytes > net::kMaxPackage)
-        throw FormatError("course package exceeds " + std::to_string(net::kMaxPackage >> 20) + " MiB");
+void check_package_size(size_t bytes, std::string_view input = {}) {
+    if (bytes <= net::kMaxPackage) return;
+    std::string why = "course package exceeds " + std::to_string(net::kMaxPackage >> 20) + " MiB";
+    if (!input.empty()) why += " at " + std::string(input);
+    throw FormatError(why + " (" + std::to_string(bytes) + " bytes so far)");
 }
 
 void field(net::Writer& w, ByteSpan b, size_t limit) {
@@ -123,9 +125,9 @@ ModPackage inputs(IniDocument& ini, const CourseFormat& format, const std::strin
     ModPackage p;
     p.label = label;
     size_t total = 0;
-    auto add = [&](const std::string& path, Bytes data, size_t limit) {
+    auto add = [&](const std::string& path, Bytes data, size_t limit, std::string_view source = {}) {
         total += data.size();
-        check_package_size(total);
+        check_package_size(total, source.empty() ? std::string_view(path) : source);
         if (data.empty() || data.size() > limit) throw FormatError("bad course input size");
         p.files.push_back({path, std::move(data)});
     };
@@ -160,7 +162,7 @@ ModPackage inputs(IniDocument& ini, const CourseFormat& format, const std::strin
                     Bytes png = picture(bytes);
                     if (!std::equal(bytes.begin(), bytes.end(), png.begin(), png.end())) throw FormatError("unexpected course picture data");
                     add(dest, std::move(png), kMaxPng);
-                } else add(dest, picture(read_local(root, path, kMaxPng)), kMaxPng);
+                } else add(dest, picture(read_local(root, path, kMaxPng)), kMaxPng, value);
             } else {
                 const bool drivers = format.separate_drivers && (key == "base" || key == "road");
                 const bool use_drivers = drivers && (key == "road" || !ini.get("parts", "road"));
@@ -182,8 +184,8 @@ ModPackage inputs(IniDocument& ini, const CourseFormat& format, const std::strin
                     if (use_drivers && host_path_exists(path + ".ad")) input.drivers = read_local(root, path + ".ad", kMaxDrivers);
                     format.prepare(input, key, vfs, label);
                 }
-                add(dest, std::move(input.course), net::kMaxPackage);
-                if (use_drivers && !input.drivers.empty()) add(dest + ".ad", std::move(input.drivers), kMaxDrivers);
+                add(dest, std::move(input.course), net::kMaxPackage, value);
+                if (use_drivers && !input.drivers.empty()) add(dest + ".ad", std::move(input.drivers), kMaxDrivers, value + ".ad");
             }
             value = dest;
         }
@@ -283,7 +285,7 @@ void CourseDownload::accept(net::Session& session) {
     session.request_package(accepted_, 0, session.settings().course_mod->size);
 }
 
-std::string CourseDownload::update(net::Session& session, const CourseLibrary& library) {
+std::string CourseDownload::update(net::Session& session, const CourseLibrary& library, bool external_source) {
     prompt_.clear();
     if (!session.joined() || session.is_host() || !session.in_lobby() || session.course_ready()) {
         accepted_.clear();
@@ -298,7 +300,7 @@ std::string CourseDownload::update(net::Session& session, const CourseLibrary& l
         const CourseLibrary::Kind kind = library.kind(label);
         if (kind == CourseLibrary::Kind::Disc) return "another course already uses " + label;
         if (kind == CourseLibrary::Kind::Missing) {
-            if (mod.size > session.package_limit(0))
+            if (mod.size > session.package_limit(0) && !external_source && accepted_.empty())
                 return "Course exceeds the 32 MiB relay limit. Install it locally or connect directly.";
             if (accepted_.empty()) {
                 prompt_ = mod.hash;
@@ -332,7 +334,10 @@ std::string CourseDownload::update(net::Session& session, const CourseLibrary& l
             if (installed.empty()) return "your copy of " + label + " differs. Disable it in Mods and rejoin";
             throw FormatError("the installed course differs from the host's");
         }
-        if (!installed.empty()) LOG_INFO("Online: installed course %s in %s", label.c_str(), installed.c_str());
+        if (!installed.empty()) {
+            LOG_INFO("Online: installed course %s in %s", label.c_str(), installed.c_str());
+            if (library.installed) library.installed(mod.hash);
+        }
         session.confirm_course(mod.hash);
         accepted_.clear();
         return {};

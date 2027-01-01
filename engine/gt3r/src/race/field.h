@@ -8,6 +8,7 @@
 // Start: the race's own start (its countdown and holds; race_time < 0 during the countdown).
 
 #include "race/backend.h"
+#include "race/start_choice.h"
 #include "race/net_race.h"
 #include "sim/car_spec.h"
 #include "sim/program.h"
@@ -165,6 +166,7 @@ struct FieldConfig {
     // Quick race's custom race: each opponent's skill, an event label whose driver overrides it takes in place of the race's
     // ("" or past the list: the race's), and the race without its event's rubber band.
     std::vector<std::string> opponent_skills;
+    StartChoice start_choice = StartChoice::Default;
     bool no_rubber_band = false;
     // Quick race: each opponent's chosen tyre stage (fit_chosen_tires), -1 or past the list: its own tyres.
     std::vector<int> opponent_tires;
@@ -219,7 +221,7 @@ struct EventStart {
     bool rolling() const { return type == 3 && initial_kmh <= 0; }
     bool flying() const { return type == 3 && initial_kmh > 0; }
 };
-EventStart event_start(const data::Event& ev);
+EventStart event_start(const data::Event& ev, StartChoice choice = StartChoice::Default);
 // Rolling start: the computer drives the player's car for this long after the start (300 frames).
 constexpr double kRollingAutoDrive = 5.0;
 
@@ -386,6 +388,8 @@ public:
     virtual void apply_player_impulse(float point_x, float point_z, float jx, float jz) { (void)point_x, (void)point_z, (void)jx, (void)jz; }
     // A ghosted remote car is drawn translucent and has no contact (lobby ping threshold).
     virtual void set_remote_ghost(int i, bool on) { (void)i, (void)on; }
+    // A late contact report cannot shove either car through the pits (player -1, opponents from 0).
+    virtual bool pit_ghost(int i) const { (void)i; return false; }
     virtual bool opponent_ghost(int i) const { (void)i; return false; }
 };
 
